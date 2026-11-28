@@ -71,6 +71,41 @@ PAD = 14                # room around it for the glow
 CORE_R = 34             # the core's radius
 FRAME_MS = 33           # ~30 fps while visible
 LINGER = 4.0            # stays this long after she's done
+TXT = {"name": 13, "meta": 12, "heard": 12, "said": 15}   # caption sizes (px)
+# "hud": {"size": "small"} (the big centred panel blocked too much) = a compact panel in the bottom-right corner that leaves
+# sooner; "large" = the old wide panel at the bottom centre. Her face is
+# drawn with many small letters in both, so she's detailed, not blocky.
+SIZES = {
+    "small": dict(W=440, FACE_H=136, FACE_W=118, FACE_COLS=46, LINGER=2.5,
+                  TXT={"name": 12, "meta": 11, "heard": 11, "said": 13}, Y=(10, 29, 49)),
+    "large": dict(W=660, FACE_H=160, FACE_W=150, FACE_COLS=56, LINGER=4.0,
+                  TXT={"name": 13, "meta": 12, "heard": 12, "said": 15}, Y=(12, 34, 56)),
+}
+Y = (12, 34, 56)        # caption rows: name, heard, said
+LAYOUT = "buddy"
+# "hud": {"layout": ...}:
+#   buddy  her in the bottom-right corner, no box, a bubble for her words (default)
+#   peek   leaning in from the right edge, a bubble for her words
+#   tile   only her face in a small tile in the corner; her words on the Waybar chip
+#   panel  the small corner panel (face + captions in a box)
+#   large  the wide panel at the bottom centre
+# (older settings "size": small/large read as panel/large)
+LAYOUTS = {"buddy": (500, 230), "peek": (480, 240), "tile": (140, 160)}
+
+
+def apply_layout(name):
+    global LAYOUT, W, H
+    LAYOUT = name if name in ("buddy", "peek", "tile", "panel", "large") else "buddy"
+    apply_size("large" if LAYOUT == "large" else "small")
+    if LAYOUT in LAYOUTS:
+        W, H = LAYOUTS[LAYOUT]
+
+
+def apply_size(size):
+    global W, FACE_H, FACE_W, FACE_COLS, LINGER, TXT, Y
+    conf = SIZES.get(size, SIZES["small"])
+    W, FACE_H, FACE_W, FACE_COLS, LINGER, TXT, Y = (conf[k] for k in
+                                                     ("W", "FACE_H", "FACE_W", "FACE_COLS", "LINGER", "TXT", "Y"))
 FADE = 0.25             # seconds to fade in/out
 CHARS_PER_S = 16.0      # her captions type out at about speaking pace
 GLITCH_S = 0.16         # the cyan/magenta split when the state changes
@@ -283,43 +318,55 @@ def draw_core(cr, v, C, cx, cy, t):
     return accent
 
 
-_FACE = {"face": None, "t": None}
+_FACES = {}                    # scene -> {"face", "t", "shown"}
+_SHOW = {"at": 0.0}             # when the HUD last appeared (monotonic): the tower rises, she climbs out
 
 
-def draw_face(cr, v, C, x, y, w, h, t, style):
-    """Her face as text (face.py) in the box; eased from frame to frame."""
-    f = _FACE["face"] = _FACE["face"] or facemod.Face()
-    dt = 1 / 30 if _FACE["t"] is None else max(0.0, min(0.1, t - _FACE["t"]))
-    _FACE["t"] = t
+def draw_face(cr, v, C, x, y, w, h, t, style, scene=None):
+    """Her face as text (face.py) in the box; eased from frame to frame.
+    scene "tower": her on a fire-lookout tower (desk buddy layout)."""
+    st = _FACES.setdefault(scene, {"face": facemod.Face(scene), "t": None, "shown": None})
+    f = st["face"]
+    if st["shown"] != _SHOW["at"]:              # just appeared: she starts inside the tower
+        st["shown"], f.pop = _SHOW["at"], 0.0
+    dt = 1 / 30 if st["t"] is None else max(0.0, min(0.1, t - st["t"]))
+    st["t"] = t
     f.step(v["mode"], t, dt, speaking=v.get("speaking", False) or v["mode"] == "talk")
     f.draw(t)
-    lines = f.lines(style, FACE_COLS, name=v.get("name") or "Delilah")
+    cols = FACE_COLS if scene != "tower" else 46
+    lines = f.lines(style, cols, name=v.get("name") or "Delilah")
     if style == "block":
         lines = facemod.tear(lines, t)
-    px = min(h / len(lines), w / (FACE_COLS * 0.6))
-    ox = x + (w - FACE_COLS * 0.6 * px) / 2
-    oy = y + (h - len(lines) * px) / 2
+    # Drawn at a normal size, measured, then scaled into the box: at the tiny
+    # sizes the HUD needs, fonts snap to whole pixels and came out wider than
+    # estimated, so her hat ran into the captions.
+    base = 10.0
+    real_w = max(layout(cr, line, base).get_pixel_extents()[1].width for line in lines[:3] + lines[len(lines) // 2:len(lines) // 2 + 1])
+    real_h = base * len(lines)
+    k = min(w / real_w, h / real_h)
     colour = C["magenta"] if v["live"] else C["cyan"]
+    cr.save()
+    cr.rectangle(x, y, w, h)
+    cr.clip()
+    cr.translate(x + (w - real_w * k) / 2, y + (h - real_h * k) / 2)
+    cr.scale(k, k)
     for i, line in enumerate(lines):
-        lay = layout(cr, line, px)
+        lay = layout(cr, line, base)
         if style == "block":                         # the magenta ghost behind
-            show_text(cr, lay, ox + 2, oy + i * px - 1, C["magenta"], 0.35)
+            show_text(cr, lay, 2 / k, i * base - 1 / k, C["magenta"], 0.35)
         if style == "trail":
-            cr.move_to(ox, oy + i * px)
+            cr.move_to(0, i * base)
             cr.set_source_rgba(*facemod.trail_colour(i / max(1, len(lines) - 1)), 1.0)
             from gi.repository import PangoCairo
             PangoCairo.show_layout(cr, lay)
         else:
-            show_text(cr, lay, ox, oy + i * px, colour, 1.0)
+            show_text(cr, lay, 0, i * base, colour, 1.0)
+    cr.restore()
 
 
-def draw(cr, v, C, t, alpha=1.0, glitch=0.0):
+def draw_panel(cr, v, C, t, accent):
+    """The panel layouts ("panel", "large"): face in a glass box, captions beside it."""
     x0, y0 = PAD, PAD
-    accent = (C["magenta"] if v["live"] else C["cyan"]) if v["mode"] not in ("think", "work") \
-        else C["yellow"]
-    if v["mode"] == "rest":
-        accent = C["overlay0"]
-    cr.push_group()
 
     # neon edge + glass panel (the blur behind is the Hyprland layer rule)
     for width, a in ((7, 0.05), (4, 0.09), (2, 0.16)):
@@ -340,33 +387,130 @@ def draw(cr, v, C, t, alpha=1.0, glitch=0.0):
         draw_core(cr, v, C, cx, cy, t)
         tx = cx + CORE_R + 20
     else:
-        draw_face(cr, v, C, x0 + 10, y0 + 8, FACE_W, H - 16, t, style)
-        tx = x0 + 10 + FACE_W + 16
+        draw_face(cr, v, C, x0 + 8, y0 + 6, FACE_W, H - 12, t, style)
+        tx = x0 + 8 + FACE_W + 14
     tw = x0 + W - 18 - tx
     # line 1: NAME  brain  state
-    name = layout(cr, v["name"].upper(), 13, bold=True)
-    show_text(cr, name, tx, y0 + 12, accent, 1.0)
+    name = layout(cr, v["name"].upper(), TXT["name"], bold=True)
+    show_text(cr, name, tx, y0 + Y[0], accent, 1.0)
     _, lg = name.get_pixel_extents()
     meta = "  %s%s  ·  %s" % (v["brain"], "  ·  private" if v["private"] else "", v["words"])
-    lay = layout(cr, meta, 12, width=tw - lg.width)
-    show_text(cr, lay, tx + lg.width, y0 + 13, C["subtext0"], 0.9)
+    lay = layout(cr, meta, TXT["meta"], width=tw - lg.width)
+    show_text(cr, lay, tx + lg.width, y0 + Y[0] + 1, C["subtext0"], 0.9)
     # line 2: what she heard
     if v["heard"]:
-        lay = layout(cr, "you › " + " ".join(v["heard"].split()), 12, width=tw)
-        show_text(cr, lay, tx, y0 + 34, C["overlay0"], 1.0)
+        lay = layout(cr, "you › " + " ".join(v["heard"].split()), TXT["heard"], width=tw)
+        show_text(cr, lay, tx, y0 + Y[1], C["overlay0"], 1.0)
     # lines 3-4: what she's saying, typed out at speaking pace
     said = " ".join((v["said"] or "").split())
     if said and v["mode"] in ("talk", "rest", "listen", "work", "think"):
         if v["speaking"]:
             shown = int((time.time() - v["speaking_at"]) * CHARS_PER_S) + 1
             said = said[:max(1, shown)]
-        lay = tail_lines(cr, said, 15, tw, 2)
-        show_text(cr, lay, tx, y0 + 56, C["text"], 1.0 if v["mode"] != "rest" else 0.75)
+        lay = tail_lines(cr, said, TXT["said"], tw, 3 if H >= 136 else 2)
+        show_text(cr, lay, tx, y0 + Y[2], C["text"], 1.0 if v["mode"] != "rest" else 0.75)
     elif v["mode"] in ("listen", "think", "work"):
         dots = "." * (1 + int(t * 2.5) % 3)
-        lay = layout(cr, ("go ahead" if v["mode"] == "listen" else "one sec") + dots, 15, width=tw)
-        show_text(cr, lay, tx, y0 + 56, C["overlay0"], 0.8)
+        lay = layout(cr, ("go ahead" if v["mode"] == "listen" else "one sec") + dots, TXT["said"], width=tw)
+        show_text(cr, lay, tx, y0 + Y[2], C["overlay0"], 0.8)
 
+
+
+def bubble(cr, v, C, accent, right, top, maxw, t, tail_y=None):
+    """Her words in a speech bubble whose right edge is at `right`, pointing
+    right toward her. Nothing when there is nothing to show."""
+    said = " ".join((v["said"] or "").split())
+    if said and v["speaking"]:
+        said = said[:max(1, int((time.time() - v["speaking_at"]) * CHARS_PER_S) + 1)]
+    if not said:
+        if v["mode"] not in ("listen", "think", "work"):
+            return
+        said = ("go ahead" if v["mode"] == "listen" else (v["words"] or "one sec")) + "." * (1 + int(t * 2.5) % 3)
+        dim = True
+    else:
+        dim = False
+    pad, w = 14, maxw - 28
+    head = layout(cr, "%s · %s" % (v["name"].upper(), v["words"]), TXT["meta"], bold=True, width=w)
+    heard = layout(cr, "you › " + " ".join(v["heard"].split()), TXT["heard"], width=w) if v["heard"] else None
+    body = tail_lines(cr, said, TXT["said"], w, 4)
+    sizes = [l.get_pixel_extents()[1] for l in (head, heard, body) if l]
+    bw = min(maxw, max(e.width for e in sizes) + 2 * pad)
+    bh = sum(e.height for e in sizes) + 2 * pad + 6 * (len(sizes) - 1)
+    x, y = right - bw, top
+    rounded(cr, x, y, bw, bh, 14)
+    cr.set_source_rgba(*rgb(C["bg"]), 0.9)
+    cr.fill_preserve()
+    cr.set_source_rgba(*rgb(accent), 0.55)
+    cr.set_line_width(1.2)
+    cr.stroke()
+    ty = tail_y if tail_y is not None else y + bh * 0.6          # the tail, toward her
+    ty = max(y + 14, min(y + bh - 14, ty))
+    cr.move_to(right - 1, ty - 7); cr.line_to(right + 12, ty); cr.line_to(right - 1, ty + 7); cr.close_path()
+    cr.set_source_rgba(*rgb(C["bg"]), 0.9)
+    cr.fill_preserve()
+    cr.set_source_rgba(*rgb(accent), 0.55)
+    cr.stroke()
+    cy = y + pad
+    show_text(cr, head, x + pad, cy, accent, 0.9)
+    cy += sizes[0].height + 6
+    if heard:
+        show_text(cr, heard, x + pad, cy, C["overlay0"], 1.0)
+        cy += sizes[1].height + 6
+    show_text(cr, body, x + pad, cy, C["overlay0"] if dim else C["text"], 0.85 if dim else 1.0)
+
+
+def draw_scene(cr, v, C, t, accent):
+    """The no-box layouts:
+      buddy  her in the corner of the screen, no box, her words in a bubble
+             beside her (her lookout tower is on her settings page)
+      peek   she leans in from the right edge of the screen, words in a bubble
+      tile   only her face in a small rounded tile; her words are on the
+             Waybar chip (it already shows them as she talks)"""
+    style = v.get("face")
+    x0, y0 = PAD, PAD
+    if LAYOUT == "tile":
+        for width, a in ((6, 0.05), (3, 0.1)):
+            rounded(cr, x0, y0, W, H, 18)
+            cr.set_source_rgba(*rgb(accent), a); cr.set_line_width(width); cr.stroke()
+        rounded(cr, x0, y0, W, H, 18)
+        cr.set_source_rgba(*rgb(C["bg"]), 0.86); cr.fill_preserve()
+        cr.set_source_rgba(*rgb(accent), 0.5); cr.set_line_width(1); cr.stroke()
+        draw_face(cr, v, C, x0 + 6, y0 + 6, W - 12, H - 12, t, style)
+        return
+    if LAYOUT == "buddy":                       # her, no box, in the corner; a bubble beside her
+        fh = H - 10
+        fw = fh * facemod.W / facemod.H
+        fx = x0 + W - fw
+        rise = 1 - min(1.0, (time.monotonic() - _SHOW["at"]) / 0.3)       # she slides up from the screen edge
+        cr.save()
+        cr.translate(0, rise * rise * fh * 0.4)
+        draw_face(cr, v, C, fx, y0 + 10, fw, fh, t, style)
+        cr.restore()
+        bubble(cr, v, C, accent, fx + fw * 0.05, y0 + 4, min(320, W - fw - 4), t, tail_y=y0 + fh * 0.4)
+        return
+    # peek: leaning in from the right edge, a third of her off screen
+    fh = H - 20
+    fw = fh * facemod.W / facemod.H
+    cr.save()
+    cr.rectangle(x0, y0, W, H)
+    cr.clip()
+    cr.translate(x0 + W - fw * 0.62, y0 + 18)    # upright: tilted text-art looked broken
+    draw_face(cr, v, C, 0, 0, fw, fh, t, style)
+    cr.restore()
+    bubble(cr, v, C, accent, x0 + W - fw * 0.62 - 6, y0 + 4, min(320, W - fw * 0.62 - 20), t, tail_y=y0 + fh * 0.35)
+
+
+def draw(cr, v, C, t, alpha=1.0, glitch=0.0):
+    x0, y0 = PAD, PAD
+    accent = (C["magenta"] if v["live"] else C["cyan"]) if v["mode"] not in ("think", "work") \
+        else C["yellow"]
+    if v["mode"] == "rest":
+        accent = C["overlay0"]
+    cr.push_group()
+    if LAYOUT in ("buddy", "peek", "tile") and (v.get("face") or "core") != "core":
+        draw_scene(cr, v, C, t, accent)
+    else:
+        draw_panel(cr, v, C, t, accent)
     pattern = cr.pop_group()
     if glitch > 0:                                      # the cyan/magenta split
         off = 4 * glitch
@@ -430,9 +574,13 @@ def main():
     ap.add_argument("--monitor")
     ap.add_argument("--preview")
     ap.add_argument("--face", help="with --preview: the face style to draw (face.py STYLES)")
+    ap.add_argument("--layout", choices=("buddy", "peek", "tile", "panel", "large"))
     opt = ap.parse_args()
     global H
-    if (opt.face or face_style(read_json(SETTINGS, {}))) != "core":
+    hs0, _ = hud_settings()
+    layout_name = opt.layout or hs0.get("layout") or {"large": "large", "small": "panel"}.get(hs0.get("size"), "buddy")
+    apply_layout(layout_name)
+    if (opt.face or face_style(read_json(SETTINGS, {}))) != "core" and LAYOUT in ("panel", "large"):
         H = FACE_H
     if opt.preview:
         return preview(opt.preview, opt.face)
@@ -465,7 +613,13 @@ def main():
     GtkLayerShell.set_namespace(win, "delilah-hud")
     GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
     GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.BOTTOM, True)
-    GtkLayerShell.set_margin(win, GtkLayerShell.Edge.BOTTOM, int(hs["margin"]) - PAD)
+    if LAYOUT != "large":                   # the corner layouts: bottom right
+        GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, True)
+        right, bottom = {"buddy": (16, 16), "peek": (-PAD, 90), "tile": (24, 24), "panel": (24, 24)}[LAYOUT]
+        GtkLayerShell.set_margin(win, GtkLayerShell.Edge.RIGHT, right - PAD if right > 0 else right)
+        GtkLayerShell.set_margin(win, GtkLayerShell.Edge.BOTTOM, bottom - PAD if bottom > 0 else bottom)
+    else:
+        GtkLayerShell.set_margin(win, GtkLayerShell.Edge.BOTTOM, int(hs["margin"]) - PAD)
     GtkLayerShell.set_exclusive_zone(win, -1)
     GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
     display = Gdk.Display.get_default()
@@ -546,6 +700,7 @@ def main():
                 S["last_mode"] = v["mode"]
             if S["view"] is None:
                 S["shown_at"] = now
+                _SHOW["at"] = time.monotonic()
                 win.show_all()
             S["view"], S["hide_at"] = v, None
         elif S["view"] is not None and S["hide_at"] is None:

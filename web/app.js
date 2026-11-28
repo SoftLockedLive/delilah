@@ -56,51 +56,24 @@ function modeOf(st) {
 }
 const WORDS = { idle: "waiting for “hey %”", listen: "listening", think: "thinking", work: "working", talk: "talking" };
 
-// ---- the core: the HUD's animation, drawn on a canvas ----
-const core = $("#core"), cx = core.getContext("2d");
 function colour(name) { return getComputedStyle(document.documentElement).getPropertyValue("--" + name).trim() || "#0ff"; }
-function drawCore(t) {
+
+// ---- her on her lookout tower: pre-drawn text frames (scripts/make-tower-frames.py; no canvas) ----
+const tower = $("#tower");
+let TOWER = null, towerShown = "";
+fetch("/tower.json").then(r => r.ok ? r.json() : null).then(d => { TOWER = d; }).catch(() => {});
+function drawTower(t) {
+  if (!TOWER) return;
   const st = S && S.status, mode = modeOf(st);
   const live = S && (S.brains.find(b => b.name === S.brain) || {}).kind === "realtime";
-  let accent = colour(live ? "magenta" : "cyan");
-  if (mode === "think" || mode === "work") accent = colour("yellow");
-  if (mode === "idle") accent = colour("overlay0");
-  const W = core.width, R = W * 0.36, c = W / 2;
-  cx.clearRect(0, 0, W, W);
-  cx.lineCap = "round";
-  cx.beginPath(); cx.arc(c, c, R, 0, 7); cx.fillStyle = colour("surface1"); cx.fill();
-  const ring = (r, a0, a1, w, alpha) => { cx.globalAlpha = alpha; cx.lineWidth = w; cx.strokeStyle = accent;
-    cx.beginPath(); cx.arc(c, c, r, a0, a1); cx.stroke(); cx.globalAlpha = 1; };
-  if (mode === "listen") {
-    for (let k = 0; k < 3; k++) { const p = (t * 0.55 + k / 3) % 1; ring(R * (0.55 + 0.6 * p), 0, 7, 3, 0.55 * (1 - p)); }
-    ring(R * (0.82 + 0.06 * (0.5 + 0.5 * Math.sin(t * 5.6))), 0, 7, 5, 0.95);
-  } else if (mode === "think" || mode === "work") {
-    for (let k = 0; k < 3; k++) { const a = t * (2.6 - k * 0.7) + k * 2.1; ring(R * (0.86 - k * 0.17), a, a + 1.6 - k * 0.3, 6 - k, 0.95 - k * 0.25); }
-  } else if (mode === "talk") {
-    const n = 44;
-    for (let k = 0; k < n; k++) {
-      const a = k * 2 * Math.PI / n - Math.PI / 2;
-      let e = 0.5 + 0.25 * Math.sin(t * 9.1 + k * 0.7) + 0.2 * Math.sin(t * 5.3 - k * 1.3) + 0.15 * Math.sin(t * 13.7 + k * 2.9);
-      e = Math.max(0.08, Math.min(1, e));
-      cx.globalAlpha = 0.45 + 0.55 * e; cx.strokeStyle = accent; cx.lineWidth = 4;
-      cx.beginPath(); cx.moveTo(c + R * 0.48 * Math.cos(a), c + R * 0.48 * Math.sin(a));
-      cx.lineTo(c + R * (0.55 + 0.45 * e) * Math.cos(a), c + R * (0.55 + 0.45 * e) * Math.sin(a)); cx.stroke();
-    }
-    cx.globalAlpha = 1;
-  } else {
-    ring(R * 0.84, 0, 7, 3, 0.35 + 0.15 * Math.sin(t * 0.8));
-  }
-  ring(R, 0, 7, 2, 0.35);
-  if (S && S.private) {                       // a small padlock in the middle
-    cx.strokeStyle = cx.fillStyle = colour("green"); cx.lineWidth = 4;
-    cx.beginPath(); cx.arc(c, c - 4, 10, Math.PI, 0); cx.stroke();
-    cx.fillRect(c - 15, c - 4, 30, 22);
-  } else if (mode !== "talk") {
-    cx.beginPath(); cx.arc(c, c, 6, 0, 7); cx.fillStyle = accent; cx.fill();
-  }
+  const key = mode === "work" ? "think" : (TOWER.states[mode] ? mode : "idle");
+  const fr = TOWER.states[key];
+  const text = fr[Math.floor(t * TOWER.fps) % fr.length];
+  tower.className = key === "think" ? "think" : live ? "live" : key === "idle" ? "idle" : "";
+  if (text !== towerShown) { tower.textContent = text; towerShown = text; }
 }
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-function loop(ts) { drawCore(still ? 1 : ts / 1000); requestAnimationFrame(loop); }
+function loop(ts) { drawTower(still ? 1 : ts / 1000); requestAnimationFrame(loop); }
 
 // ---- rendering ----
 function renderHero() {

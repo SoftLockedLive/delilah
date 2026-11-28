@@ -38,8 +38,11 @@ body { background:
 /* one column everywhere: her on top, the settings below (was two columns on
    the PC) */
 #her { display: flex; flex-direction: column; gap: 14px; padding: 18px; }
-#hero { display: grid; grid-template-columns: 120px 1fr auto; align-items: center; gap: 16px; }
-#core { width: 120px; height: 120px; }
+#hero { display: grid; grid-template-columns: 150px 1fr auto; align-items: center; gap: 16px; }
+/* her on her lookout tower (tower.json, made from face.py) */
+#tower { margin: 0; font: 6.2px/6.2px "JetBrains Mono", "JetBrainsMono Nerd Font", ui-monospace, monospace;
+  color: var(--cyan); text-shadow: 0 0 5px rgba(0, 255, 255, 0.35); white-space: pre; user-select: none; overflow: hidden; }
+#tower.live { color: var(--magenta); } #tower.think { color: var(--yellow); } #tower.idle { opacity: 0.85; }
 #name { font-size: 46px; font-weight: 250; letter-spacing: -1.4px; line-height: 1; color: var(--text);
   overflow-wrap: anywhere; }
 #name.split { animation: split .38s steps(3, end); }
@@ -160,8 +163,7 @@ button:disabled { opacity: .5; cursor: progress; }
 @media (max-width: 860px) {
   #app { grid-template-columns: minmax(0, 1fr); }
   #hero { grid-template-columns: 84px 1fr auto; }
-  #core { width: 84px; height: 84px; }
-  #name { font-size: 36px; }
+    #name { font-size: 36px; }
   .phone-only { display: inline-block; }
   body:not(.talking) #chat { display: none; }
   body.talking #panel { display: none; }

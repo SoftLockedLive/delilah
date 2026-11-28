@@ -17,7 +17,10 @@ import cairo
 
 W, H = 200, 250                     # the picture she is drawn in
 TAU = 2 * math.pi
-BOX = (20, 14, 160, 190)            # what the HUD shows: hat, face, scarf
+BOX = (8, 8, 184, 200)              # what the HUD shows: the whole hat brim, face, scarf (narrower cut the brim)
+TOWER_H = 300                       # the lookout-tower scene: her on the catwalk, the tower below (short legs: she stays big)
+DECK = 200                          # the catwalk's floor in the tower scene (she is drawn above it)
+TOWER_BOX = (0, 0, 200, TOWER_H)
 
 # id: (name on the page, what it is)
 STYLES = {
@@ -38,7 +41,7 @@ BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
 # what she does, per HUD state (hud.py's view modes)
 MODES = {
     "idle":   dict(open=1.0,  look=(0, 0),   brow=0.0, smile=0.6, rings=0, orbit=0, happy=0),
-    "listen": dict(open=1.15, look=(0, 0),   brow=2.5, smile=0.4, rings=1, orbit=0, happy=0),
+    "listen": dict(open=1.15, look=(0, 0),   brow=2.5, smile=0.4, rings=0, orbit=0, happy=0),   # rings in letters = clutter
     "think":  dict(open=0.9,  look=(3, -3),  brow=1.5, smile=0.2, rings=0, orbit=1, happy=0),
     "talk":   dict(open=1.0,  look=(0, 0.5), brow=1.0, smile=0.5, rings=0, orbit=0, happy=0),
     "happy":  dict(open=1.0,  look=(0, 0),   brow=2.0, smile=1.0, rings=0, orbit=0, happy=1),
@@ -53,11 +56,15 @@ def _ease(a, b, k):
 class Face:
     """Her expression, eased from one state to the next, and the picture."""
 
-    def __init__(self):
+    def __init__(self, scene=None):
+        """scene "tower": she stands on a fire-lookout tower's catwalk and
+        rises from behind the railing (pop 0 -> 1) when she appears."""
         self.mode = "idle"
         self.s = dict(MODES["idle"], mouth=0.0)
         self.blink_at, self.next_blink = -9.0, 1.5
-        self.surface = cairo.ImageSurface(cairo.FORMAT_RGB24, W, H)
+        self.scene = scene
+        self.pop = 1.0
+        self.surface = cairo.ImageSurface(cairo.FORMAT_RGB24, W, TOWER_H if scene == "tower" else H)
 
     def step(self, mode, t, dt, speaking=False):
         self.mode = mode = FROM_HUD.get(mode, mode if mode in MODES else "idle")
@@ -70,6 +77,7 @@ class Face:
         word = 1 if math.sin(t * 2.1) > -0.55 else 0
         want = syll * word if talking else (0.55 + 0.25 * abs(math.sin(t * 9)) if mode == "happy" else 0)
         s["mouth"] = _ease(s["mouth"], want, min(1.0, dt * 18))
+        self.pop = _ease(self.pop, 1.0, min(1.0, dt * 5))
         if t > self.next_blink and mode != "happy":
             self.blink_at, self.next_blink = t, t + 2.8 + random.random() * 3
 
@@ -79,6 +87,12 @@ class Face:
         g = lambda v, a=1.0: cr.set_source_rgba(v / 255, v / 255, v / 255, a)
         cr.set_source_rgb(0, 0, 0)
         cr.paint()
+        tower = self.scene == "tower"
+        if tower:                                   # her, above the catwalk, rising out of the tower
+            cr.save()
+            cr.rectangle(0, 0, W, DECK)
+            cr.clip()
+            cr.translate(0, (1 - self.pop) * 150)
         bob = math.sin(t * 1.3) * 1.6 + (-2 if self.mode == "listen" else 0)
         tilt = 0.06 if self.mode == "think" else -0.035 if self.mode == "listen" else math.sin(t * 0.7) * 0.015
         cr.translate(100, 125 + bob)
@@ -171,12 +185,46 @@ class Face:
             for i in range(3):
                 a = t * 2.2 + i * 2.09
                 cr.arc(100 + math.cos(a) * 88, 118 + math.sin(a) * 100, 4.5, 0, TAU); g(255, s["orbit"]); cr.fill()
+        if tower:
+            cr.restore()
+            self._tower(cr, g)
         self.surface.flush()
 
+    def _tower(self, cr, g):
+        """A fire-lookout tower in front of / below her: catwalk railing, deck,
+        two splayed legs with X braces down to the bottom of the picture."""
+        cr.identity_matrix()
+        cr.set_line_cap(cairo.LINE_CAP_BUTT)
+
+        def line(x0, y0, x1, y1, v, w):
+            cr.move_to(x0, y0); cr.line_to(x1, y1); g(v); cr.set_line_width(w); cr.stroke()
+        for x in range(22, 182, 20):                 # railing posts
+            line(x, 168, x, DECK, 150, 4)
+        line(18, 169, 182, 169, 205, 5)              # top rail
+        line(18, 185, 182, 185, 130, 3)              # middle rail
+        cr.rectangle(14, DECK, 172, 7); g(180); cr.fill()   # deck
+        bottom = TOWER_H - 2
+        legs = ((44, 14), (156, 186))               # (top x, bottom x)
+        for top, bot in legs:
+            line(top, DECK + 7, bot, bottom, 150, 6)
+        levels = (DECK + 7, DECK + 70, bottom)
+        lx = lambda i, y: legs[i][0] + (legs[i][1] - legs[i][0]) * (y - DECK - 7) / (bottom - DECK - 7)
+        for y0, y1 in zip(levels, levels[1:]):
+            line(lx(0, y0), y0, lx(1, y1), y1, 150, 5)   # X braces
+            line(lx(1, y0), y0, lx(0, y1), y1, 150, 5)
+            line(lx(0, y1), y1, lx(1, y1), y1, 130, 4)   # beam
+        for k in range(6):                           # the ladder up the middle
+            y = DECK + 18 + k * 22
+            line(92, y, 108, y, 120, 3)
+        line(92, DECK + 7, 92, bottom, 120, 2)
+        line(108, DECK + 7, 108, bottom, 120, 2)
+
     # --- the picture as text ------------------------------------------------
-    def lines(self, style, cols, name="DELILAH", box=BOX):
+    def lines(self, style, cols, name="DELILAH", box=None):
         """The picture as a list of text lines in a style (see STYLES)."""
+        box = box or (TOWER_BOX if self.scene == "tower" else BOX)
         data, stride = self.surface.get_data(), self.surface.get_stride()
+        H = self.surface.get_height()
 
         def avg(x0, y0, cw, ch):
             total = n = 0
