@@ -1,0 +1,12 @@
+[Unit]
+Description=Delilah's daily check (settings "selftest": "at")
+
+[Timer]
+# Filled in from settings.json "selftest": {"at": "HH:MM"} by scripts/install.sh;
+# Persistent: a day the PC was off is checked at the next login.
+OnCalendar=*-*-* @SELFTEST_AT@
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Delilah's daily check: running, mic, brain, wake word, voice, disk (ops.py)
+Documentation=file://@DELILAH_HOME@/README.md
+
+[Service]
+Type=oneshot
+# Writes ~/.local/share/delilah/selftest.json (the Waybar chip and the
+# settings page show it) and sends a notification only when a check fails.
+ExecStart=@DELILAH_HOME@/.venv/bin/python @DELILAH_HOME@/ops.py selftest
+WorkingDirectory=@DELILAH_HOME@
+Nice=10

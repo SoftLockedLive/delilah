@@ -3,6 +3,12 @@ Description=Delilah voice assistant: say "hey <name>" or clap twice, then a comm
 Documentation=file://@DELILAH_HOME@/README.md
 After=graphical-session.target pipewire-pulse.service
 PartOf=graphical-session.target
+# Crashing again and again (5 starts within 5 minutes) gives up, and
+# delilah-failed@.service then says so on the desktop. A single crash is
+# just restarted, quietly.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+OnFailure=delilah-failed@%n.service
 
 [Service]
 ExecStart=@DELILAH_HOME@/.venv/bin/python -u @DELILAH_HOME@/delilah.py run

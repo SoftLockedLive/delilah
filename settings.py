@@ -63,6 +63,8 @@ DEFAULTS below.
                                  key files and the web server's private key;
                                  at = when (scripts/install.sh --units after
                                  changing it)
+     "selftest": {"at": "09:00"} when the daily check runs (`delilah selftest`;
+                                 a notification only when something fails)
     }
 
 "heads_up" (proactive.py):
@@ -144,6 +146,7 @@ DEFAULTS = {
     "sounds": {"cue": "/usr/share/sounds/freedesktop/stereo/message.oga"},
     "web": {"port": 8379, "listen": ["127.0.0.1"], "lan": False},
     "backup": {"to": "", "keep": 14, "keys": False, "at": "02:30"},
+    "selftest": {"at": "09:00"},
 }
 
 HEADS_UP = {"calendar": True, "downloads": True, "claude": "every",

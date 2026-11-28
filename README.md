@@ -101,8 +101,10 @@ delilah check                 # what is found and what is missing
 3. The Whisper models, downloaded once from Hugging Face.
 4. A `delilah` command in `~/.local/bin`.
 5. systemd user units from `systemd/` (the repo path filled in), enabled and
-   started unless `--no-start`; the nightly backup timer only when
-   `"backup": {"to": ...}` is set (see [Backups](#backups)).
+   started unless `--no-start`: her service (which notifies when it
+   crashes for good), the daily check's timer, and the nightly backup timer
+   only when `"backup": {"to": ...}` is set (see [Backups](#backups) and
+   [When something breaks](#when-something-breaks)).
    `scripts/install.sh --units` does only this step again.
 
 For typing into windows she makes a virtual keyboard on `/dev/uinput`,
@@ -172,6 +174,49 @@ saves the files it is about to replace in
 `~/.local/share/delilah/before-restore/` (so a restore can be undone with
 another restore), puts the archive's files back and starts her again. Files
 that aren't in the archive are left as they are.
+
+## When something breaks
+
+Three things watch her, and stay quiet while all is well:
+
+- **A crash she doesn't get over.** systemd restarts her after a crash.
+  If she crashes again and again (5 starts within 5 minutes) it gives up,
+  and `delilah-failed@.service` (`OnFailure=` on `delilah.service`) sends a
+  desktop notification: "Delilah stopped (crashed): see journalctl --user
+  -u delilah".
+- **The Waybar chip** turns red (class `error`, plus `failed`) when the
+  service crashed and stopped, and gets the `error` class with the reason in
+  its tooltip when the last daily check failed. Stopped by hand stays the
+  dim `off`. Style them in Waybar's CSS, e.g.
+  `#custom-delilah.error { color: #ff4d6d; }`.
+- **A daily check**, `delilah selftest`, run by `delilah-selftest.timer`
+  (on by default, at `"selftest": {"at": "09:00"}`; a day the PC was off is
+  checked at the next login):
+
+  | check | fails when |
+  |---|---|
+  | service | `delilah.service` isn't active, or her web server doesn't answer on its port (she gets 90 s if she is still starting) |
+  | mic | the mic sends pure silence (the same "deaf" flag the chip shows) |
+  | brain | the default brain doesn't answer a one-word prompt within 15 s (no fallback); skipped without a network for a cloud brain; in private mode only a local brain is asked |
+  | wake, voice | the wake-word model or Kokoro doesn't load |
+  | disk | under 500 MB free for her logs or the journal |
+
+  The result is `~/.local/share/delilah/selftest.json`; the settings page
+  shows it in one line on the Her tab, and `delilah check` too. Only a
+  failure sends a notification ("Delilah's daily check: the mic is
+  silent..."). `systemctl --user disable --now delilah-selftest.timer` turns
+  it off.
+
+```sh
+delilah selftest
+#   ok  service  running; her web server answers on port 8379
+#   ok  mic      the mic sends sound
+#   ok  brain    the brain local (qwen3.5:9b) answered in 0.8 s
+#   ok  wake     the wake-word model loads
+#   ok  voice    her voice (Kokoro) loads
+#   ok  disk     41.2 GB free for her logs
+# All fine.
+```
 
 ## First run
 
@@ -488,7 +533,7 @@ settings picks it.
 
 ```
 delilah run                  the service (systemd runs this)
-delilah check                what's installed, found and reachable
+delilah check                what's installed, found and reachable; updates, last backup, last daily check
 delilah actions [--json]     every action, what it needs, whether this PC has it
 delilah say "TEXT"           act on TEXT as if it was heard
 delilah dry "TEXT"           only print what it WOULD do
@@ -512,6 +557,7 @@ delilah replay --tune-wake   try wake-word settings on your own voice, suggest t
 delilah update [--check] [--yes]   pull the new version, test it, restart; rolls back if she breaks
 delilah backup [--to DIR] [--with-keys]   her settings and data as a dated .tar.gz
 delilah restore ARCHIVE      put a backup back (asks; keeps a copy of what it replaces)
+delilah selftest             the daily check: running, mic, brain, models, disk
 ```
 
 `chat.py` is the same assistant by keyboard (JSON lines on stdin/stdout);
@@ -549,7 +595,7 @@ voice.py          Kokoro text-to-speech and playback
 wake.py           the keyword spotter; speaker.py the voice print
 persona.py        her personalities and stock lines; settings.py every setting
 proactive.py      heads-ups; modes.py the modes
-ops.py            keeping her running: update, backup and restore
+ops.py            keeping her running: update, backup and restore, the daily check
 memory.py, history.py, skills.py, texts.py, claudecode.py, timing.py
 hud.py, face.py   the HUD
 webserver.py      HTTPS for the settings page and the phone app; web/ the page;

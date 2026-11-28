@@ -1,9 +1,10 @@
-"""Keeping her running: updating a git install safely, backups.
+"""Keeping her running: updating a git install safely, backups, a daily check.
 
     delilah update [--yes]     pull the new version, test it, restart, roll back if she breaks
     delilah update --check     only say whether there is a new version
     delilah backup [--to DIR] [--with-keys]   a dated .tar.gz of her settings and data
     delilah restore ARCHIVE [--yes]           put one back (keeps a copy of what it replaces)
+    delilah selftest           is she running, hearing, thinking? (notifies only on a failure)
 
 Runs from the command line (delilah.py hands these words over before it
 imports anything heavy, so `delilah update` still works when a module of
@@ -16,10 +17,12 @@ import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -331,7 +334,7 @@ def update_line(repo=HERE, fetch=True):
 
 def check_lines():
     """[(ok, text)] for `delilah check`."""
-    return [update_line(), backup_line()]
+    return [update_line(), backup_line(), selftest_line()]
 
 
 def local_changes(repo):
@@ -773,6 +776,214 @@ def restore(args):
     say("Done.%s" % (" Undo: delilah restore %s" % saved if saved else ""))
     return 0
 
+# ---- the daily check ----------------------------------------------------------
+
+SELFTEST_WAIT = 90               # a service still starting (just logged in) gets this long
+BRAIN_WAIT = 15                  # seconds the brain gets to answer a tiny prompt
+DISK_MIN = 500 * 1024 * 1024     # free bytes her logs and history need
+
+
+def selftest_file():
+    return os.path.join(data_dir(), "selftest.json")
+
+
+def status_file():
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-status.json")
+
+
+def _read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def never_started(unit="delilah.service"):
+    """True when the unit hasn't been up once since this login (a timer that
+    caught up at login can run before she starts)."""
+    return systemctl("show", "-p", "ActiveEnterTimestampMonotonic", "--value", unit,
+                     timeout=15).stdout.strip() in ("0", "")
+
+
+def check_service():
+    """Active and her web server answering. Waits up to SELFTEST_WAIT while
+    she is still starting (loading her models, or not started yet this login);
+    a service stopped by hand or failed is reported at once."""
+    end = time.monotonic() + SELFTEST_WAIT
+    while True:
+        state = unit_state()
+        ok, detail = web_answers() if state == "active" else (False, "")
+        if ok:
+            return True, "running; " + detail
+        starting = state in ("active", "activating", "reloading") or (
+            state in ("inactive", "") and never_started())
+        if time.monotonic() >= end or not starting:
+            if state != "active":
+                return False, "she isn't running (delilah.service is %s)" % (state or "unknown")
+            return False, "she runs, but " + detail
+        time.sleep(3)
+
+
+def check_mic(running):
+    if not running:
+        return None, "skipped: she isn't running"
+    if _read_json(status_file(), {}).get("deaf"):
+        return False, "the mic is silent (muted or unplugged?)"
+    return True, "the mic sends sound"
+
+
+def _online(url, timeout=3):
+    m = re.match(r"(https?)://([^/:]+)(?::(\d+))?", url or "")
+    if not m:
+        return False
+    port = int(m.group(3) or (443 if m.group(1) == "https" else 80))
+    try:
+        socket.create_connection((m.group(2), port), timeout).close()
+        return True
+    except OSError:
+        return False
+
+
+def _ask_brain(conf, timeout):
+    import llm
+    body = {"messages": [{"role": "user", "content": "Reply with one word: ok"}],
+            "think": False, "stream": False,
+            "options": {"temperature": 0, "num_predict": 10}}
+    return llm._chat(conf, body, timeout)       # no fallback: the brain itself must answer
+
+
+def check_brain():
+    """The default brain (the local one while private mode is on, or when the
+    default is the live voice brain) answers a tiny prompt in BRAIN_WAIT s."""
+    import llm
+    conf = llm.target()
+    chosen = settings.brain()
+    note = ""
+    if settings.get("private"):
+        if conf.get("kind") != "ollama":
+            return None, "skipped: private mode"
+        note = " (private mode: her local brain)"
+    elif chosen["name"] != conf["name"]:
+        note = " (the %s brain isn't tested here)" % chosen["name"]
+    if conf.get("kind") == "openai" and not _online(conf.get("url", "")):
+        return None, "skipped: no network to reach the %s brain" % conf["name"]
+    out, t = {}, time.monotonic()
+
+    def ask_it():
+        try:
+            out["reply"] = _ask_brain(conf, BRAIN_WAIT)
+        except Exception as e:
+            out["error"] = e
+    th = threading.Thread(target=ask_it, daemon=True)
+    th.start()
+    th.join(BRAIN_WAIT + 1)
+    took = time.monotonic() - t
+    label = "%s (%s)" % (conf["name"], conf.get("model", ""))
+    if th.is_alive() or took > BRAIN_WAIT:
+        return False, "the brain %s didn't answer within %d s" % (label, BRAIN_WAIT)
+    if "error" in out:
+        return False, "the brain %s didn't answer: %s" % (label, str(out["error"])[:160])
+    return True, "the brain %s answered in %.1f s%s" % (label, took, note)
+
+
+def load_voice():
+    import voice
+    voice.load()
+
+
+def load_wake():
+    import wake
+    wake.Wake(label="selftest")         # its own keywords file: not the one the service uses
+
+
+def check_voice():
+    if not (os.path.exists(os.path.join(HERE, "kokoro", "kokoro-v1.0.onnx"))
+            and os.path.exists(os.path.join(HERE, "kokoro", "voices-v1.0.bin"))):
+        return False, "her voice (Kokoro) is missing: scripts/fetch-models.sh"
+    try:
+        load_voice()
+    except Exception as e:
+        return False, "her voice (Kokoro) doesn't load: %s" % str(e)[:160]
+    return True, "her voice (Kokoro) loads"
+
+
+def check_wake():
+    import glob
+    if not glob.glob(os.path.join(HERE, "kws", "*", "tokens.txt")):
+        return None, "skipped: no wake-word model (Whisper listens for the name)"
+    try:
+        load_wake()
+    except Exception as e:
+        return False, "the wake-word model doesn't load: %s" % str(e)[:160]
+    return True, "the wake-word model loads"
+
+
+def _free(path):
+    while path and not os.path.exists(path):
+        path = os.path.dirname(path)
+    return shutil.disk_usage(path or "/").free
+
+
+def check_disk():
+    places = [("her logs", data_dir())]
+    if os.path.isdir("/var/log/journal"):
+        places.append(("the journal", "/var/log/journal"))
+    worst = min((_free(p), what) for what, p in places)
+    if worst[0] < DISK_MIN:
+        return False, "the disk is nearly full: %s free for %s" % (_size(worst[0]), worst[1])
+    return True, "%s free for her logs" % _size(worst[0])
+
+
+def selftest(args):
+    """`delilah selftest`: writes ~/.local/share/delilah/selftest.json, prints
+    each check, and sends a notification only when one fails. 0 = all fine."""
+    checks = []
+
+    def run(name, fn, *a):
+        try:
+            ok, detail = fn(*a)
+        except Exception as e:
+            ok, detail = False, "%s: %s" % (type(e).__name__, str(e)[:160])
+        checks.append({"name": name, "ok": ok is not False, "skipped": ok is None,
+                       "detail": detail})
+        say("  %s %-8s %s" % ("-- " if ok is None else "ok " if ok else "XX ", name, detail))
+        return ok
+
+    running = run("service", check_service)
+    run("mic", check_mic, bool(running) or unit_state() == "active")
+    run("brain", check_brain)
+    run("wake", check_wake)
+    run("voice", check_voice)
+    run("disk", check_disk)
+    ok = all(c["ok"] for c in checks)
+    result = {"at": datetime.datetime.now().isoformat(timespec="seconds"), "ok": ok,
+              "checks": checks}
+    os.makedirs(data_dir(), mode=0o700, exist_ok=True)
+    tmp = selftest_file() + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(result, f, indent=1)
+    os.replace(tmp, selftest_file())
+    if ok:
+        say("All fine.")
+        return 0
+    bad = "; ".join(c["detail"] for c in checks if not c["ok"])
+    notify("%s's daily check: %s" % (settings.name(), bad), "delilah selftest shows every check")
+    return 1
+
+
+def selftest_line():
+    """(ok, text) for `delilah check`."""
+    got = _read_json(selftest_file(), None)
+    if not isinstance(got, dict):
+        return False, "daily check: never run (delilah selftest)"
+    when = str(got.get("at", "?")).replace("T", " ")[:16]
+    if got.get("ok"):
+        return True, "daily check: all fine (%s)" % when
+    bad = "; ".join(c.get("detail", "") for c in got.get("checks", []) if not c.get("ok"))
+    return False, "daily check failed (%s): %s" % (when, bad)
+
 
 def cli(args):
     if not args:
@@ -784,6 +995,8 @@ def cli(args):
         return backup(rest)
     if cmd == "restore":
         return restore(rest)
+    if cmd == "selftest":
+        return selftest(rest)
     if cmd == "render-unit" and len(rest) == 1 and re.fullmatch(r"[\w@.-]+", rest[0]):
         sys.stdout.write(render_unit(HERE, rest[0]))   # scripts/install.sh
         return 0

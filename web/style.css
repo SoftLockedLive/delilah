@@ -92,6 +92,7 @@ body { background:
 .tab > button { align-self: flex-start; }
 h2 { font-size: 17px; font-weight: 600; margin-top: 10px; }
 .hint { color: var(--subtext0); font-size: 14px; max-width: 62ch; }
+.hint.bad { color: var(--red); }
 .row { display: flex; gap: 8px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }
 .row > input, .row > select { flex: 1; min-width: 0; }

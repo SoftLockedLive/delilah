@@ -8,7 +8,10 @@ custom/delilah (this script, no argument): who's listening and what she says.
    󰐹 Delilah         magenta: a live OpenAI session is open (costs money)
    󰍬 Delilah: Cloudy tomorrow, 51 for…   while she talks: what she is
                      saying, as it is said (a ticker)
-   󰍭                 red: delilah.service isn't running
+   󰍭                 dim ("off"): delilah.service isn't running (stopped)
+   󰍭                 red ("error failed"): it crashed and systemd gave up on it
+   any of the above  + red ("error"): the last daily check failed
+                     (delilah selftest; the tooltip says which part)
    Tooltip: the last exchange in full (you / her), brain, private mode, spend.
    Click: pick the brain (fuzzel menu).  Right-click: private mode on/off.
 
@@ -16,7 +19,8 @@ custom/delilah-stop (argument "button"): a stop square, shown only while she
 is listening or talking. Click: she stops, now (delilah stop).
 
 Reads $XDG_RUNTIME_DIR/delilah-status.json (written by delilah.py) 4x a
-second, and ~/.config/delilah/settings.json for the brain. Icons need a Nerd
+second, ~/.config/delilah/settings.json for the brain, and
+~/.local/share/delilah/selftest.json (the daily check, ops.py). Icons need a Nerd
 Font. A Waybar config to start from:
 
     "custom/delilah": {"exec": "~/.local/share/delilah/delilah-chip.py",
@@ -40,6 +44,7 @@ RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 STATUS = os.path.join(RUN, "delilah-status.json")
 SETTINGS = os.path.expanduser("~/.config/delilah/settings.json")
 USAGE = os.path.expanduser("~/.config/delilah/live-usage.json")
+SELFTEST = os.path.expanduser("~/.local/share/delilah/selftest.json")
 HERE = os.environ.get("DELILAH_HOME") or os.path.expanduser("~/delilah")   # the repo
 LOCK = "\U000f033e"              # lock: private mode
 MIC, MIC_OFF, LIVE_ICON, STOP = "\U000f036c", "\U000f036d", "\U000f0439", "\U000f04db"
@@ -60,8 +65,21 @@ def read(path, default):
 
 
 def running():
-    return subprocess.run(["systemctl", "--user", "is-active", "--quiet",
-                           "delilah.service"]).returncode == 0
+    """delilah.service's state: active, inactive, failed, activating..."""
+    try:
+        return subprocess.run(["systemctl", "--user", "is-active", "delilah.service"],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def check_failed():
+    """What the last daily check found wrong, or "" (ops.py selftest)."""
+    got = read(SELFTEST, {})
+    if not isinstance(got, dict) or got.get("ok", True):
+        return ""
+    return "; ".join(c.get("detail", "") for c in got.get("checks", [])
+                     if isinstance(c, dict) and not c.get("ok"))
 
 
 def talking(st):
@@ -74,15 +92,37 @@ def wrap(text, width=60):
     return "\n".join(textwrap.wrap(text, width)) or ""
 
 
+def _with_check(out, bad):
+    """A failed daily check: red, and why, on whatever the chip shows."""
+    if not bad:
+        return out
+    cls = out["class"] if isinstance(out["class"], list) else out["class"].split()
+    if "error" not in cls:
+        cls = cls + ["error"]
+    tip = out["tooltip"] + "\n\nDaily check failed: %s\n(delilah selftest checks again)" % html.escape(bad)
+    return {**out, "class": cls, "tooltip": tip}
+
+
 def chip(alive):
-    if not alive:
-        return {"text": MIC_OFF, "class": "off",
-                "tooltip": "Delilah isn't running\n(systemctl --user start delilah)"}
-    st = read(STATUS, {})
+    """alive: delilah.service's state ("active", "failed", ...; True/False work too)."""
+    state = "active" if alive is True else "inactive" if alive is False or not alive else alive
+    bad = check_failed()
     conf = read(SETTINGS, {})
+    who = html.escape(conf.get("name") or "Delilah")
+    if state == "failed":
+        return _with_check({"text": MIC_OFF, "class": ["error", "failed"],
+                            "tooltip": "%s crashed and stopped\n"
+                                       "see journalctl --user -u delilah\n"
+                                       "(systemctl --user restart delilah)" % who}, bad)
+    if state != "active":
+        starting = state in ("activating", "reloading")
+        return _with_check({"text": MIC_OFF, "class": "off",
+                            "tooltip": "%s is starting…" % who if starting else
+                            "%s isn't running\n(systemctl --user start delilah)" % who}, bad)
+    st = read(STATUS, {})
     if st.get("deaf"):                 # stays until sound comes back (delilah.py mic_frames)
-        return {"text": MIC_OFF, "class": "off",
-                "tooltip": "%s can't hear you: the mic is sending silence (muted?)" % (conf.get("name") or "Delilah")}
+        return _with_check({"text": MIC_OFF, "class": "off",
+                            "tooltip": "%s can't hear you: the mic is sending silence (muted?)" % who}, bad)
     brain = conf.get("brain", "local")
     b = (conf.get("brains") or {}).get(brain, {})
     private = bool(conf.get("private"))
@@ -142,11 +182,11 @@ def chip(alive):
     if private:
         lines.append("Private mode ON: nothing goes to a cloud AI")
     lines.append("Click: pick the brain   Right-click: private mode %s" % ("off" if private else "on"))
-    return {"text": text, "class": cls.split(), "tooltip": "\n".join(lines)}
+    return _with_check({"text": text, "class": cls.split(), "tooltip": "\n".join(lines)}, bad)
 
 
 def button(alive):
-    st = read(STATUS, {}) if alive else {}
+    st = read(STATUS, {}) if alive in (True, "active") else {}
     state = st.get("state", "idle")
     if time.time() - st.get("at", 0) > STALE:
         state = "idle"

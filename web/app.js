@@ -147,6 +147,10 @@ function renderSelf() {
   document.querySelectorAll("#hudface button").forEach(b => b.setAttribute("aria-checked", b.dataset.face === (S.hud.face || "name")));
   $("#svc").textContent = S.running.delilah ? (S.running.hud || !S.hud.on ? "" : "The HUD isn't running.")
                                              : S.name + " isn't running. Start her with: systemctl --user start delilah";
+  const t = S.selftest, st = $("#selftest");     // the daily check (delilah selftest)
+  st.textContent = !t ? "" : t.ok ? `Daily check: all fine (${t.when}).`
+                                  : `Daily check, ${t.when}: ${t.failed.join("; ")}.`;
+  st.classList.toggle("bad", !!t && !t.ok);
 }
 
 function renderBrains() {

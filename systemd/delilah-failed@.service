@@ -1,0 +1,8 @@
+[Unit]
+Description=Tell the desktop that %i stopped (crashed)
+Documentation=file://@DELILAH_HOME@/README.md
+
+[Service]
+Type=oneshot
+# delilah.service OnFailure=: she crashed and systemd stopped restarting her.
+ExecStart=/usr/bin/env notify-send -a Delilah -u critical "Delilah stopped (crashed)" "see journalctl --user -u delilah"

@@ -30,6 +30,7 @@ DELILAH = [_venv if os.path.exists(_venv) else "python3", os.path.join(HERE, "de
 NOTES = settings.path("notes.json")
 USAGE = settings.path("live-usage.json")
 APPS_SEEN = settings.path("notify-apps.json")   # written by proactive.py
+SELFTEST = os.path.expanduser("~/.local/share/delilah/selftest.json")   # ops.py selftest
 HIDDEN_APPS = {"delilah"}
 
 # Kokoro voices worth offering (v1.0 English set)
@@ -123,6 +124,20 @@ def _monitor_names():
     return _monitors["names"]
 
 
+def _selftest():
+    """The last daily check: {"at", "when", "ok", "failed": [details]} or None."""
+    got = _read(SELFTEST, None)
+    if not isinstance(got, dict) or not isinstance(got.get("checks"), list):
+        return None
+    try:
+        when = datetime.datetime.fromisoformat(str(got.get("at"))).strftime("%a %-I:%M %p")
+    except ValueError:
+        when = ""
+    return {"at": got.get("at"), "when": when, "ok": bool(got.get("ok")),
+            "failed": [str(c.get("detail", "")) for c in got["checks"]
+                       if isinstance(c, dict) and not c.get("ok")]}
+
+
 def state():
     data = settings.load()
     try:
@@ -150,6 +165,7 @@ def state():
         "roles": _roles(),
         "status": _read(STATUS, {}),
         "running": {"delilah": _running("delilah.service"), "hud": _running("delilah-hud.service")},
+        "selftest": _selftest(),
         "skills": [{k: s[k] for k in ("name", "description", "steps")} for s in skills.all_skills()],
         "about": about,
         "notes": [{"i": i, "text": n.get("text", ""), "on": n.get("on", ""),

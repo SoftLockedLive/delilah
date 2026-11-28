@@ -9,13 +9,14 @@
 #   --echo-cancel  a PipeWire echo-cancelled mic, so you can talk over her on speakers
 #   --waybar       copy the Waybar chip script to ~/.local/share/delilah/
 #   --no-start     set everything up but don't start the service
-#   --units        only the systemd units and timers again (after an update, or
-#                  after changing "backup" in settings.json); no restart
+#   --units        only the systemd units and timers again (and a new copy of the
+#                  Waybar chip beside yours, if it changed): after an update, or
+#                  after changing "backup"/"selftest" in settings.json; no restart
 #
 # Steps: .venv with uv + requirements.txt, the models (scripts/fetch-models.sh),
 # the Whisper models warmed up, a `delilah` command in ~/.local/bin, and
-# systemd --user units from systemd/ (the nightly backup timer only when
-# settings.json has "backup": {"to": ...}). Safe to run again.
+# systemd --user units from systemd/ (the daily check's timer on; the nightly
+# backup timer only when settings.json has "backup": {"to": ...}). Safe to run again.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd "$HERE"
@@ -37,9 +38,14 @@ UNITS="$HOME/.config/systemd/user"
 render() { .venv/bin/python ops.py render-unit "$1" > "$UNITS/$1"; echo "  $UNITS/$1"; }
 
 timers() {
+  render delilah-failed@.service
+  render delilah-selftest.service
+  render delilah-selftest.timer
   render delilah-backup.service
   render delilah-backup.timer
   systemctl --user daemon-reload
+  systemctl --user enable $1 delilah-selftest.timer
+  echo "  daily check at $(.venv/bin/python -c 'import ops; print(ops.calendar_time("selftest")[:5])') (delilah selftest by hand any time)"
   to=$(.venv/bin/python -c 'import ops; print(ops.backup_conf()["to"])')
   if [[ -n $to ]]; then
     systemctl --user enable $1 delilah-backup.timer
@@ -58,6 +64,13 @@ if (( ONLY_UNITS )); then
   [[ -f $UNITS/delilah-hud.service ]] && render delilah-hud.service
   [[ -f $UNITS/delilah-echo-cancel.service ]] && render delilah-echo-cancel.service
   timers --now
+  chip="$HOME/.local/share/delilah/delilah-chip.py"
+  if [[ -f $chip ]] && ! cmp -s <(sed "s#os.path.expanduser(\"~/delilah\")#\"$HERE\"#" \
+      extras/waybar/delilah-chip.py) "$chip"; then
+    sed "s#os.path.expanduser(\"~/delilah\")#\"$HERE\"#" extras/waybar/delilah-chip.py > "$chip.new"
+    echo "  the Waybar chip changed: the new one is $chip.new"
+    echo "  (yours is left alone, it may have your own changes: diff them, then move it over)"
+  fi
   echo "  (nothing restarted: systemctl --user restart delilah to use a changed delilah.service)"
   exit 0
 fi

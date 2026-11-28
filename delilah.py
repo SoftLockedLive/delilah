@@ -28,6 +28,7 @@ are settings (settings.py, ~/.config/delilah/settings.json).
                              if she doesn't come back healthy (ops.py)
     delilah backup [--to DIR] [--with-keys]   her settings and data as a dated .tar.gz
     delilah restore ARCHIVE  put a backup back (keeps a copy of what it replaces)
+    delilah selftest         the daily check: running, mic, brain, models, disk
 
 How it works:
   1. parec streams the mic as 10 ms frames. Two things can wake her:
@@ -47,7 +48,7 @@ How it works:
 
 import sys
 
-if __name__ == "__main__" and sys.argv[1:2] in (["update"], ["backup"], ["restore"]):
+if __name__ == "__main__" and sys.argv[1:2] in (["update"], ["backup"], ["restore"], ["selftest"]):
     # The safety nets (ops.py) start before the heavy imports below, so
     # `delilah update` / `backup` still work when one of those modules is broken.
     import ops
