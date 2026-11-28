@@ -637,6 +637,23 @@ def stop_now():
         threading.Thread(target=s.cancel, daemon=True).start()
 
 
+def signal_service(sig):
+    """`delilah listen` / `delilah stop`: signal the running service. The pid
+    file outlives a stopped or crashed service, and its number may belong to
+    another program by now (SIGUSR1/2 would end it), so the pid is only
+    signalled while it is still `delilah.py run`."""
+    try:
+        pid = int(open(PIDFILE).read())
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            argv = f.read().split(b"\0")
+    except (OSError, ValueError):
+        argv, pid = [], 0
+    if not any(a.endswith(b"delilah.py") for a in argv) or b"run" not in argv:
+        print("%s isn't running (systemctl --user start delilah)" % settings.name())
+        sys.exit(1)
+    os.kill(pid, sig)
+
+
 def run():
     with open(PIDFILE, "w") as f:
         f.write(str(os.getpid()))
@@ -1264,9 +1281,9 @@ def main():
         import brainconf
         brainconf.set_cli(sys.argv[2:])
     elif mode == "listen":
-        os.kill(int(open(PIDFILE).read()), signal.SIGUSR1)
+        signal_service(signal.SIGUSR1)
     elif mode == "stop":                    # a stop button (Waybar, a keybind)
-        os.kill(int(open(PIDFILE).read()), signal.SIGUSR2)
+        signal_service(signal.SIGUSR2)
     elif mode == "check":
         sys.exit(check())
     elif mode == "pair":
