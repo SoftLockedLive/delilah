@@ -224,3 +224,7 @@ key. `GET /api/hello` also says "personality" and "share_brain_key".
 `/api/talk` and `/api/say` replies also carry `"listen": true|false` (added
 28 Nov 2026): true when she asked a question ("Send it?") or expects a
 follow-up, so the app listens again by itself, as the PC does.
+
+`GET /api/hello` also says `"at_pc": true|false` and `"last_spoken_ago":
+<seconds|null>` (added 28 Nov 2026): whether someone talked to her at the PC
+in the last 10 minutes, so the phone doesn't announce a text the PC already did.

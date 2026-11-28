@@ -660,6 +660,21 @@ def colours():
 
 # ---- is a 127.0.0.1 connection this same user's? ----
 
+def at_pc():
+    """Is someone talking to her at the PC? (the phone skips announcing texts
+    then: the PC already does). Seconds since the voice conversation last
+    moved; at_pc = within 10 minutes."""
+    try:
+        import commands
+        at = commands.VOICE.convo_at
+    except Exception:
+        at = 0
+    if not at:
+        return {"at_pc": False, "last_spoken_ago": None}
+    ago = max(0, int(time.monotonic() - at))
+    return {"at_pc": ago < 600, "last_spoken_ago": ago}
+
+
 def conf_web():
     return settings.load().get("web") or {}
 
@@ -894,7 +909,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"name": settings.name(), "version": VERSION,
                                    "brain": b["name"], "private": bool(settings.load().get("private")),
                                    "personality": settings.load().get("personality", "warm"),
-                                   "share_brain_key": bool(conf_web().get("share_brain_key"))})
+                                   "share_brain_key": bool(conf_web().get("share_brain_key")),
+                                   **at_pc()})
         if path == "/api/profile":
             # What a paired phone may copy, read-only (architecture decision 5):
             # her name and personality, the user's profile (USER.md) and notes.

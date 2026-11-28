@@ -51,7 +51,7 @@ class Phrases(unittest.TestCase):
                 self.assertIn(name, names, entry["say"])
             if entry.get("phone"):
                 # the phone handles these offline: music, volume, time/date
-                self.assertTrue({n for n, _ in calls_of(entry)} <= {"media", "volume", "time_now"},
+                self.assertTrue({n for n, _ in calls_of(entry)} <= {"media", "volume", "time_now", "text_person"},   # the phone does these itself (texting since app 0.8)
                                 entry["say"])
 
     def test_every_rule_action_has_a_phrase(self):
