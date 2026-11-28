@@ -2,9 +2,11 @@
 placing windows, typing and pressing keys, files, screenshots.
 
 Opening and closing apps works on any desktop. Moving windows between
-monitors and workspaces talks to Hyprland (hyprctl); on other desktops those
-actions are switched off (commands.not_set_up). Typing uses /dev/uinput
-(python-evdev) and wl-clipboard.
+monitors and workspaces needs a window manager that can (Hyprland today,
+through adapters.desktop(): adapters/linux.py); elsewhere those actions are
+switched off (their needs=("windows",), commands.not_set_up). Typing uses
+/dev/uinput (python-evdev) and wl-clipboard (still here, not an adapter
+yet).
 
 Part of commands.py: import commands, not this module; commands.py imports
 it at its end and re-exports every name.
@@ -21,6 +23,7 @@ import threading
 import shutil
 import time
 
+import adapters
 import settings
 from commands import (action, APP_ALIASES, _as_said, browse, CL, clean, HOME, hypr,
                       launch, launch_desktop, MAIN_MONITOR, number, NUMBER_WORDS,
@@ -80,8 +83,7 @@ def find_app(spoken):
 def monitors():
     """The monitors, left to right (Hyprland; [] elsewhere)."""
     try:
-        return sorted(json.loads(sh("hyprctl", "monitors", "-j") or "[]"),
-                      key=lambda m: m["x"])
+        return sorted(adapters.desktop().monitors(), key=lambda m: m["x"])
     except ValueError:
         return []
 
@@ -148,7 +150,7 @@ def windows_of(app):
         pass
     words = {w for w in words if len(w) > 2}
     hits, by_title = [], []
-    for c in json.loads(sh("hyprctl", "clients", "-j") or "[]"):
+    for c in adapters.desktop().clients():
         where = " ".join((c.get("class") or "", c.get("initialClass") or "",
                           c.get("initialTitle") or "")).lower()
         if any(w in where for w in words):
@@ -164,7 +166,7 @@ def settle(ws):
     the mouse is by then), bring it over. Returns at once."""
     def addresses():
         return {c["address"]: ws_of(c) for c in
-                json.loads(sh("hyprctl", "clients", "-j") or "[]")}
+                adapters.desktop().clients()}
     before = set(addresses())
 
     def watch():
@@ -303,7 +305,7 @@ def swap_windows(first, second):
                       clean(x)) or clean(x)
     a, b = strip(first), strip(second)
     where = {c["address"]: ws_of(c) for c in
-             json.loads(sh("hyprctl", "clients", "-j") or "[]")}
+             adapters.desktop().clients()}
     wa, wb = windows_of(a), windows_of(b)
     for name, wins in ((a, wa), (b, wb)):
         if not wins:
@@ -329,7 +331,7 @@ def side_by_side(first, second):
         return re.sub(r"^(the|my) |s? (window|tab)s?$", "", clean(x)) or clean(x)
     a, b = strip(first), strip(second)
     where = {c["address"]: ws_of(c) for c in
-             json.loads(sh("hyprctl", "clients", "-j") or "[]")}
+             adapters.desktop().clients()}
     wa, wb = windows_of(a), windows_of(b)
     for name, wins in ((a, wa), (b, wb)):
         if not wins:
@@ -392,7 +394,7 @@ def type_text(text, enter=""):
     if not text:
         raise Sorry("Type what?")
     try:
-        win = json.loads(sh("hyprctl", "activewindow", "-j") or "{}")
+        win = adapters.desktop().active_window()
     except ValueError:
         win = {}
     if on_hyprland() and not win.get("class"):
@@ -457,7 +459,7 @@ def screenshot():
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, time.strftime("screenshot-%Y-%m-%d-%H%M%S.png"))
     mon = [m["name"] for m in monitors() if m.get("focused")]
-    sh("grim", *(["-o", mon[0]] if mon else []), path)
+    adapters.desktop().screenshot(path, output=mon[0] if mon else None)
     if not os.path.exists(path):
         raise Sorry("I couldn't take a screenshot (is grim installed?)")
     return "Screenshot saved"

@@ -39,6 +39,8 @@ DEFAULTS below.
      "planner": {"provider": ""} calendar / school / email provider (providers/);
                                  "" = off
      "plugins": []               your own action files (see the end of commands.py)
+     "platform": "linux"         which adapters/ module meets the OS (playerctl,
+                                 wpctl, mako, Hyprland...); "linux" is the only one
      "sounds": {"cue": PATH}     the "I'm listening" blip
      "web": {...}                her own HTTPS server, for the phone app and
                                  the settings page (webserver.py,

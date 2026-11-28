@@ -381,6 +381,11 @@ registry as data for the phone app; regenerate it with
 
 ## Desktop-specific parts
 
+The programs below are run from `adapters/linux.py` (sound, notifications,
+windows, screenshots, launching); a different desktop is a new module there
+(`adapters/base.py` lists what it must provide) and `"platform"` in
+settings picks it.
+
 | part | works on | elsewhere |
 |---|---|---|
 | move/swap/place windows, workspaces, "the right monitor" | Hyprland (`hyprctl`, `.lua` or `.conf` config) | not offered to the brain; "open X" still works |

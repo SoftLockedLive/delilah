@@ -33,6 +33,7 @@ import urllib.parse
 import urllib.error
 import urllib.request
 
+import adapters
 import claudecode
 import llm
 import persona
@@ -59,24 +60,16 @@ SINK = "@DEFAULT_AUDIO_SINK@"
 
 
 def hypr(lua, legacy):
-    """Run a Hyprland dispatcher under either config format: with
-    hyprland.lua `hyprctl dispatch` takes a Lua action and refuses the old
-    syntax; with hyprland.conf it is the other way round. Try the Lua one,
-    fall back to the old one. Does nothing off Hyprland."""
-    if not shutil.which("hyprctl"):
-        return ""
-    reply = sh("hyprctl", "dispatch", lua)
-    if reply.startswith("ok"):
-        return reply
-    return sh("hyprctl", "dispatch", *legacy.split())
+    """Run a window-manager dispatcher: a Lua one (hyprland.lua) or the old
+    syntax (hyprland.conf), whichever the config takes (adapters/linux.py).
+    Does nothing off Hyprland."""
+    return adapters.desktop().dispatch(lua, legacy)
 
 
 def on_hyprland():
-    """Running under Hyprland (its socket folder exists and hyprctl is here)."""
-    run = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-    return bool(shutil.which("hyprctl")) and (
-        bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
-        or bool(glob.glob(os.path.join(run, "hypr", "*", ".socket.sock"))))
+    """Windows can be moved and placed here (Hyprland: its socket folder
+    exists and hyprctl is here). The name stays for the callers and plugins."""
+    return adapters.desktop().can_place_windows()
 
 
 def user_command(name):
@@ -89,18 +82,12 @@ def user_command(name):
 def launch(*cmd):
     """Start a program detached from her (through uwsm when the session
     uses it, so it gets its own systemd scope)."""
-    if shutil.which("uwsm") and os.environ.get("UWSM_FINALIZE_VARNAMES") is not None:
-        return sh("uwsm", "app", "--", *cmd, wait=False)
-    return sh(*cmd, wait=False)
+    return adapters.desktop().launch(*cmd)
 
 
 def launch_desktop(desktop_id):
     """Start an app by its .desktop id."""
-    if shutil.which("uwsm") and os.environ.get("UWSM_FINALIZE_VARNAMES") is not None:
-        return sh("uwsm", "app", "--", desktop_id + ".desktop", wait=False)
-    if shutil.which("gtk-launch"):
-        return sh("gtk-launch", desktop_id, wait=False)
-    return sh("gio", "launch", desktop_id + ".desktop", wait=False)
+    return adapters.desktop().launch_desktop(desktop_id)
 
 
 # Spoken name -> .desktop id, for names the app list wouldn't find. Apps
@@ -259,14 +246,14 @@ def texts_shown():
     show-texts mode, see README "Private texts")? Off by default. Without
     mako there is no such mode, so this is False and her own HUD and
     notifications keep the words of a text off the screen."""
-    return "show-texts" in sh("makoctl", "mode").split()
+    return "show-texts" in adapters.notify().modes()
 
 
 def hide_texts(why):
     """Back to hidden by itself (proactive.py: 15 min, lock, screens off;
     delilah.py: a voice that isn't yours). Silent."""
     if texts_shown():
-        sh("makoctl", "mode", "-r", "show-texts")
+        adapters.notify().remove_mode("show-texts")
         print("texts hidden again (%s)" % why, flush=True)
 
 
@@ -288,8 +275,7 @@ def notify(title, body="", cue=False, aloud=True, say=None):
             say = say or persona.say(title)
             title, body, on_screen = persona.NAME, hidden, hidden
     if not hud_shows_lines():
-        sh("notify-send", "-a", "Delilah", "-t", "6000" if say else "4000", "-h",
-           "string:x-canonical-private-synchronous:delilah", title, body)
+        adapters.notify().show(title, body, timeout_ms=6000 if say else 4000)
     if llm.NOTICE[0] and not cue and aloud:    # a brain fell back: say so once
         gone, llm.NOTICE[0] = llm.NOTICE[0], None
         voice.speak("%s isn't answering, so I'm on the local model." % (
@@ -338,19 +324,20 @@ def pulse():
 
 def hold_music():
     """Pause what's playing so it isn't recorded. True if it was playing."""
-    if sh("playerctl", "status").strip() == "Playing":
-        sh("playerctl", "pause")
+    media = adapters.media()
+    if media.status() == "Playing":
+        media.control("pause")
         return True
     return False
 
 
 def music_playing():
-    return sh("playerctl", "status").strip() == "Playing"
+    return adapters.media().status() == "Playing"
 
 
 def release_music(held):
     if held:
-        sh("playerctl", "play")
+        adapters.media().control("play")
 
 
 def number(word):
@@ -1342,15 +1329,16 @@ def grab_screen():
         os.remove(path)
     except OSError:
         pass
+    desktop = adapters.desktop()
     try:
-        win = json.loads(sh("hyprctl", "activewindow", "-j") or "{}")
+        win = desktop.active_window()
     except ValueError:
         win = {}
     if win.get("size") and min(win["size"]) > 200 and not win.get("hidden"):
-        sh("grim", "-g", "%d,%d %dx%d" % (*win["at"], *win["size"]), path)
+        desktop.screenshot(path, region=(*win["at"], *win["size"]))
     else:
         focused = [m["name"] for m in monitors() if m.get("focused")]
-        sh("grim", *(["-o", focused[0]] if focused else []), path)
+        desktop.screenshot(path, output=focused[0] if focused else None)
     if not os.path.exists(path):
         raise Sorry("I couldn't get a look at the screen")
     return (win.get("title") or "")[:80]
@@ -1649,9 +1637,7 @@ class working:
         if self.done.wait(WORKING_DELAY):
             return
         status(working=self.label, working_at=time.time())
-        sh("notify-send", "-a", "Delilah", "-t", "60000", "-h",
-           "string:x-canonical-private-synchronous:delilah",
-           persona.NAME, self.label + "…", wait=False)
+        adapters.notify().show(persona.NAME, self.label + "…", timeout_ms=60000, wait=False)
         voice.ticking(self.done)
 
     def __exit__(self, *exc):

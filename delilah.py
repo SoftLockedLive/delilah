@@ -53,6 +53,7 @@ import time
 
 import numpy as np
 
+import adapters
 import commands
 import history
 import memory
@@ -163,8 +164,9 @@ def mic_frames():
                 if silent == int(DEAF_AFTER * 100):
                     print("mic: %d s of pure silence, can't hear" % DEAF_AFTER, flush=True)
                     status(deaf=True)
-                    commands.sh("notify-send", "-a", "Delilah", "%s can't hear you" % persona.NAME,
-                                "The mic is sending silence. Is it muted?")
+                    adapters.notify().show("%s can't hear you" % persona.NAME,
+                                           "The mic is sending silence. Is it muted?",
+                                           replace=False)
             elif silent:
                 if silent >= int(DEAF_AFTER * 100):
                     print("mic: sound again", flush=True)
@@ -734,7 +736,7 @@ def run():
             return False
         # with the echo-cancelled mic her own voice is taken out, so talking
         # over her works on the speakers like it does on headphones
-        on_speakers = ("bluez" not in commands.sh("pactl", "get-default-sink")
+        on_speakers = ("bluez" not in adapters.media().default_output()
                        and not USING_EC)
         status("live", persona.NAME)
         held = commands.hold_music() if PAUSE_MUSIC else False
@@ -878,8 +880,8 @@ def run():
                 stopper.reset()
                 if time.monotonic() - checked > 10:
                     checked = time.monotonic()
-                    on_speakers = "bluez" not in commands.sh(
-                        "pactl", "get-default-sink") and not USING_EC
+                    on_speakers = "bluez" not in adapters.media().default_output() \
+                        and not USING_EC
             if not on_speakers and stopper.feed(frame):
                 print("stopped talking (spotter)", flush=True)
                 voice.stop()

@@ -44,6 +44,7 @@ import time
 
 import numpy as np
 
+import adapters
 import commands
 import persona
 import settings
@@ -472,10 +473,8 @@ class Session:
             return
         commands.status(said=text, said_at=time.time(), who=persona.NAME)
         if not commands.hud_shows_lines():         # the HUD shows it instead
-            commands.sh("notify-send", "-a", "Delilah", "-t", "9000", "-h",
-                        "string:x-canonical-private-synchronous:delilah",
-                        persona.NAME, text + ("\n\n“%s”" % self.heard if self.heard else ""),
-                        wait=False)
+            adapters.notify().show(persona.NAME, text + ("\n\n“%s”" % self.heard if self.heard else ""),
+                                   timeout_ms=9000, wait=False)
 
     # --- her voice -------------------------------------------------------------
     def play(self, pcm):
@@ -528,18 +527,19 @@ class Session:
 def screenshot():
     """The window in use (or its monitor), small, as base64 JPEG. Not kept."""
     os.makedirs(commands.HIGHER_DIR, exist_ok=True)
+    desktop = adapters.desktop()
     try:
-        win = json.loads(commands.sh("hyprctl", "activewindow", "-j") or "{}")
+        win = desktop.active_window()
     except ValueError:
         win = {}
-    where = []
+    where = {}
     if win.get("size") and min(win["size"]) > 200 and not win.get("hidden"):
-        where = ["-g", "%d,%d %dx%d" % (*win["at"], *win["size"])]
+        where = {"region": (*win["at"], *win["size"])}
     else:
         focused = [m["name"] for m in commands.monitors() if m.get("focused")]
-        where = ["-o", focused[0]] if focused else []
+        where = {"output": focused[0]} if focused else {}
     scale = "0.5" if not win.get("size") or win["size"][0] > 1400 else "0.8"
-    commands.sh("grim", *where, "-t", "jpeg", "-q", "75", "-s", scale, SHOT)
+    desktop.screenshot(SHOT, jpeg_quality=75, scale=scale, **where)
     try:
         with open(SHOT, "rb") as f:
             return base64.b64encode(f.read()).decode()

@@ -13,6 +13,7 @@ import re
 import threading
 import time
 
+import adapters
 import commands
 import llm
 import persona
@@ -49,9 +50,10 @@ def heads_up(what, state):
 def show_texts(state):
     """mako's "show-texts" mode (README "Private texts" has the mako config)."""
     show = clean(state) in ("show", "on", "yes")
-    if not sh("makoctl", "mode") and not commands.texts_shown():
+    notify = adapters.notify()
+    if not notify.modes() and not commands.texts_shown():
         raise Sorry("That needs the mako notification daemon")
-    sh("makoctl", "mode", "-a" if show else "-r", "show-texts")
+    (notify.add_mode if show else notify.remove_mode)("show-texts")
     line = ("Texts will show on screen for 15 minutes, or until someone else talks to me."
             if show else "Texts are hidden on screen.")
     return persona.NAME, line, line
@@ -385,7 +387,7 @@ def hush():
     says she heard."""
     talking = voice.stop()
     if not talking and not convo() and music_playing():
-        sh("playerctl", "pause")        # "stop" with nothing being said
+        adapters.media().control("pause")   # "stop" with nothing being said
     FOLLOW_UP.clear()
     FOLLOW_SOFT.clear()
     PENDING.clear()

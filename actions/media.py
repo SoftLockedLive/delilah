@@ -1,27 +1,21 @@
 """Sound: where it plays, the volume, and the music/video player.
 
-Needs PipeWire (wpctl) or PulseAudio (pactl) and playerctl.
+The sound system itself is behind adapters.media() (Linux: PipeWire's
+wpctl, PulseAudio's pactl, playerctl; adapters/linux.py).
 
 Part of commands.py: import commands, not this module; commands.py imports
 it at its end and re-exports every name.
 """
 
-from commands import action, AUDIO_KEYS, clean, number, sh, SINK, Sorry
+import adapters
+from commands import action, AUDIO_KEYS, clean, number, Sorry
 
 
 # --- sound ------------------------------------------------------------------
 
 def sinks():
     """[(name, description)] of the outputs PulseAudio/PipeWire knows."""
-    out, name = [], None
-    for line in sh("pactl", "list", "sinks").splitlines():
-        line = line.strip()
-        if line.startswith("Name:"):
-            name = line.split(":", 1)[1].strip()
-        elif line.startswith("Description:") and name:
-            out.append((name, line.split(":", 1)[1].strip()))
-            name = None
-    return out
+    return adapters.media().outputs()
 
 
 @action("Switch where sound plays.",
@@ -35,7 +29,7 @@ def audio_output(output):
         if word.rstrip("s") in spoken or spoken.rstrip("s") in word:
             for name, desc in sinks():
                 if part.lower() in name.lower() or part.lower() in desc.lower():
-                    sh("pactl", "set-default-sink", name)
+                    adapters.media().set_output(name)
                     return "Sound → " + word
             raise Sorry("The %s aren't connected" % word if word.endswith("s")
                         else "The %s isn't connected" % word)
@@ -47,17 +41,17 @@ def audio_output(output):
         needs=("volume",))
 def volume(change):
     change = clean(str(change)).replace("%", "").replace(" percent", "")
+    media = adapters.media()
     if change in ("mute", "unmute"):
-        sh("wpctl", "set-mute", SINK, "1" if change == "mute" else "0")
+        media.set_mute(change == "mute")
         return change.capitalize() + "d"
     if change in ("up", "down"):
-        sh("wpctl", "set-mute", SINK, "0")
-        sh("wpctl", "set-volume", "-l", "1.0", SINK,
-           "10%+" if change == "up" else "10%-")
+        media.set_mute(False)               # turning it up while muted: unmute too
+        media.volume_step(change == "up")
         return "Volume " + change
     level = max(0, min(100, number(change)))
-    sh("wpctl", "set-mute", SINK, "0")
-    sh("wpctl", "set-volume", SINK, "%d%%" % level)
+    media.set_mute(False)
+    media.set_volume(level)
     return "Volume %d%%" % level
 
 
@@ -68,6 +62,6 @@ def media(do):
     do = clean(do)
     if do not in ("play", "pause", "next", "previous"):
         raise Sorry("I can't “%s” the music" % do)
-    sh("playerctl", do)
+    adapters.media().control(do)
     return {"play": "Playing", "pause": "Paused", "next": "Next track",
             "previous": "Previous track"}[do]

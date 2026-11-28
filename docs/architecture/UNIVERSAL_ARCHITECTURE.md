@@ -228,4 +228,37 @@ one process. Until then the `chat.py` workers stay.
   `tests/test_actions_json.py --write`), `tests/phrases.json` +
   `tests/test_phrases.py` (155 phrases, every rule-reached action; 29
   marked `"phone"`).
+- **Step 2, adapters: done for media, volume, audio outputs and
+  notifications; desktop helpers moved.** `adapters/` (`base.py` the
+  interface, `linux.py`, `fake.py`; `settings["platform"]`, default
+  `linux`). Behind it now: every playerctl / wpctl / pactl call (the media,
+  volume and audio_output actions, holding the music while she listens,
+  "is it on headphones"), every notify-send and makoctl call (her
+  notifications, texts on screen, reading the notification list), and the
+  shared desktop helpers: `hyprctl dispatch` (`commands.hypr`), Hyprland
+  detection (`on_hyprland`), monitors / clients / the active window, grim
+  screenshots, launching programs (uwsm / gtk-launch / gio). The same
+  argv as before (tests/test_adapters.py; a side-by-side run of 40 action
+  calls against the old and new code with every program faked gave the
+  identical list of commands).
+
+  Still calling programs directly (TODO, in order of use):
+  1. The window data shape: `Desktop.monitors()/clients()/active_window()`
+     return Hyprland's JSON and `actions/pc.py` reads its keys (address,
+     workspace.id, activeWorkspace). A second desktop needs a neutral
+     window record (id, app, title, workspace, monitor) first.
+  2. `close_app` off Hyprland (`pkill -TERM -i -x`), typing and keys
+     (`wl-paste`/`wl-copy` + evdev uinput in `actions/pc.py`).
+  3. `find_file` (`fd`, `nautilus --select`), `pc_status` (`sensors`,
+     `nvidia-smi`, /proc).
+  4. Lock detection in `proactive.py` (`pgrep hyprlock / swaylock`), the
+     HUD-running check (`systemctl --user is-active`), sounds (`paplay` in
+     `cue_sound`, the live voice player in `realtime.py`).
+  5. The phone link (`kdeconnect-cli`, busctl in `texts.py`,
+     `webserver.py`): a `PhoneLink` adapter.
+  6. Separate processes not moved: `hud.py` and `webapi.py` read
+     `hyprctl monitors` themselves (webapi with its own timeout),
+     `extras/waybar/delilah-chip.py` runs notify-send.
+  7. `device_caps()` still checks Hyprland through `on_hyprland()`; the
+     other capability checks are settings, not platform, and stay there.
 

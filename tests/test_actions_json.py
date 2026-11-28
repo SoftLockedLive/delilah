@@ -49,7 +49,8 @@ class ActionsJson(unittest.TestCase):
         self.assertEqual(asks, marked)
 
     def test_every_action_is_in_the_file(self):
-        names = [a["name"] for a in json.load(open(DOC))["actions"]]
+        with open(DOC, encoding="utf-8") as f:
+            names = [a["name"] for a in json.load(f)["actions"]]
         self.assertEqual(names, list(commands.ACTIONS))
 
 

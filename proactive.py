@@ -27,6 +27,7 @@ import re
 import threading
 import time
 
+import adapters
 import claudecode
 import commands
 import modes
@@ -66,7 +67,7 @@ def awake():
     if os.path.exists(voice.OFF):
         return False
     try:
-        screens = json.loads(commands.sh("hyprctl", "monitors", "-j") or "[]")
+        screens = adapters.desktop().monitors()
     except ValueError:
         return True
     if not screens:
@@ -406,13 +407,7 @@ class Notifications:
 
     @staticmethod
     def current():
-        out = []
-        for cmd in ("list", "history"):
-            try:
-                out += json.loads(commands.sh("makoctl", cmd, "-j") or "[]")
-            except ValueError:
-                pass
-        return out
+        return adapters.notify().recent()
 
     def remember(self, app):
         """Apps that notified lately, for the page's list to pick from."""
