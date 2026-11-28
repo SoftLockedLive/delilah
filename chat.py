@@ -150,7 +150,10 @@ def ask(s, req):
     with s.lock, session.use(s):
         phone = take(s, text, req.get("who"), req.get("device"))
         lines = s.out.take()
-    return {"lines": lines, **({"phone": phone} if phone else {})}
+        # she asked something ("Send it?") or wants a follow-up: the phone app
+        # listens again by itself, like the PC does after a question
+        listen = bool(s.pending) or s.follow_up.is_set()
+    return {"lines": lines, "listen": listen, **({"phone": phone} if phone else {})}
 
 
 def tts(text):

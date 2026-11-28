@@ -220,3 +220,7 @@ Only when settings "web": {"share_brain_key": true}. Only an https
 OpenAI-compatible brain with a key (the default brain, else the first such
 brain); never a local one. Logged as "brain key sent to <phone>", never the
 key. `GET /api/hello` also says "personality" and "share_brain_key".
+
+`/api/talk` and `/api/say` replies also carry `"listen": true|false` (added
+28 Nov 2026): true when she asked a question ("Send it?") or expects a
+follow-up, so the app listens again by itself, as the PC does.

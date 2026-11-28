@@ -263,10 +263,11 @@ class OldNames(Faked):
         import chat
         s = chat.new_session("t")
         out = chat.ask(s, {"text": "skip this song", "device": "phone"})
-        self.assertEqual(out, {"lines": [{"text": "Next song.", "detail": ""}],
+        self.assertEqual(out, {"lines": [{"text": "Next song.", "detail": ""}], "listen": False,
                                "phone": [{"action": "media", "do": "next"}]})
         out = chat.ask(s, {"text": "text sam on my way"})
         self.assertEqual(out["lines"], [{"text": "on my way", "detail": ""}])
+        self.assertTrue(out["listen"])          # "Send it?": the phone listens for the answer
         self.assertEqual(chat.ask(s, {"text": "send it"})["lines"], [{"text": "Sent.", "detail": ""}])
         self.assertEqual(self.spoken, [])
 

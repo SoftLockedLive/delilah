@@ -1004,6 +1004,7 @@ class Handler(BaseHTTPRequestHandler):
         res = {"lines": out.get("lines") or []}
         if out.get("phone"):
             res["phone"] = out["phone"]
+        res["listen"] = bool(out.get("listen"))     # she waits on an answer: the app listens again
         if out.get("error"):
             res["error"] = out["error"]
         if voice_too:
