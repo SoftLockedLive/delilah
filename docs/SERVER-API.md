@@ -7,7 +7,7 @@ then trusts exactly this PC's certificate (pinned), so a self-signed
 certificate is safe and no public domain is required.
 
 Code: `webserver.py` (server + CLI), `web/` (the page), `webapi.py` (the
-page's backend), `chat.py` (one per paired device).
+page's backend), `chat.py` + `session.py` (a conversation per paired device).
 
 ## Where it listens
 
@@ -107,7 +107,7 @@ removes it on the PC.
             "phone": [{"action": "media", "do": "next"}],      (only when every command was music/volume)
             "wav": "<base64 WAV of her answer in her voice>"}
     -> 200 {"heard": "", "lines": [], "error": "I didn't catch that. ..."}
-    -> 200 {"heard": "...", "lines": [], "error": "..."}  (her worker failed or timed out, 150 s)
+    -> 200 {"heard": "...", "lines": [], "error": "..."}  (her answer failed or timed out, 150 s)
     -> 400 {"error": "Nothing was sent."}                   (empty body)
     -> 413 {"error": "That was too long (30 seconds at most)."}
     -> 415 {"error": "..."}                                  (wrong Content-Type)
@@ -127,11 +127,16 @@ back as text + WAV). The conversation with a phone is its own thread of talk
 (separate from what is said at the PC), kept per device for a few minutes.
 
 How: the audio is read by the service's own Whisper (one request at a time);
-the words go to a `chat.py` worker of that device's own (a subprocess,
-started on first use, stopped after 20 minutes of quiet or when the device
-is forgotten). chat.py runs the same `commands.handle()` with speech and
-pop-ups switched off and returns what she would have said. The WAV is made
-in the service with the Kokoro voice it already has loaded.
+the words go to a conversation of that device's own, in the service's own
+process (a text session, `session.py`: made on first use, dropped after 20
+minutes of quiet, when an answer takes over 150 s, or when the device is
+forgotten). `chat.take()` runs the same `commands.handle()` in it; its
+outputs are lines of text, so nothing is said or shown on the PC, and a
+yes/no she is waiting on in one device's conversation (a text draft, "want
+to hear it?") is never answered from another device or the PC's microphone.
+The WAV is made in the service with the Kokoro voice it already has loaded.
+(settings `"web": {"chat_workers": true}` goes back to the old way: one
+`chat.py` subprocess per device.)
 
     POST /api/say             (any allowed caller) {"text": "...", "voice": false}
     -> {"lines": [...], "phone": [...]?, "wav": "..."?}   (wav only with "voice": true)
@@ -183,8 +188,8 @@ PATH}`, GTK `@define-color` lines) when one is set, else #080b0f / #00ffff /
   would not fit in 30); unauthorised requests 20 a minute per address;
   pairing 10 tries a minute per address and 5 tries per code.
 - Logs never contain tokens, audio, or what was said by the phone beyond the
-  same `heard ...` line the voice loop prints (and chat.py's matching line,
-  as for typed requests).
+  same `heard ...` line the voice loop prints (and the matching
+  `'...' -> [...]` line, as for typed requests).
 - Security headers on everything: a strict Content-Security-Policy (no
   inline script), `X-Frame-Options: DENY`, `nosniff`, `no-referrer`,
   `Cache-Control: no-store`.

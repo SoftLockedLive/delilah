@@ -29,7 +29,7 @@ adding, the order, and the decisions the owner has to make.
                                          │
           voice.py (Kokoro) ◄────────────┴────► status file ─► hud.py + face.py, Waybar chip
  proactive.py + modes.py ── heads-ups (Claude hooks, notifications, calendar, nudges)
- webserver.py ── settings page (web/, webapi.py), phone talk + pairing ─► chat.py workers
+ webserver.py ── settings page (web/, webapi.py), phone talk + pairing ─► a Session per device
  Android app ── own rules for music/volume/time, talks to webserver.py when paired
 ```
 
@@ -46,8 +46,8 @@ the agent loop, the action registry, conversation state, `notify()`/`status()`.
   planner provider interface (`providers/`), plugins (`settings["plugins"]`),
   skills as recipes, `face.py` as the single source of her look.
 - **The phone link:** pairing with a pinned certificate, per-device tokens,
-  per-device `chat.py` workers so a phone's conversation is separate and
-  never speaks on the PC; lock-screen rule (locked = phone-only commands).
+  a conversation per device (once `chat.py` workers, now in-process
+  sessions) so a phone's conversation is separate and never speaks on the PC; lock-screen rule (locked = phone-only commands).
 - **Privacy defaults that are already right:** texts drafted by the local
   model only; typing/keys only from spoken rules, never a model's choice.
 - **Tests that use the real pipeline:** `tests/replay.py` (the owner's own
@@ -276,3 +276,39 @@ one process. Until then the `chat.py` workers stay.
   Not routed by role yet: `vision` has no caller (screen questions go to
   Claude Code or the live brain itself); `parse_event` (adding a calendar
   event) still uses the default brain.
+
+- **Step 5, the Session object: done** (branch session-step).
+  `session.py`: `Session` holds one conversation (`convo`/`convo_at`,
+  `history`, `pending`, `raw`, `follow_up`, `follow_soft`, `claude_only`,
+  `done`, `end_after`, `text_sent`, `enroll`/`enroll_other`, `dictation`,
+  `said`, `private_show`, `deep_until`, `confused`, `stream`) and how it
+  answers: `say(text)`, `show(title, body, ...)` (what `commands.notify()`
+  did), `status(...)`, `aloud` (her real voice: streaming, ticks, "stop"),
+  `hear` hooks, `spawn()` (a thread that stays in the session).
+  `commands.current()` is the session of the request being handled (a
+  contextvar; `commands.handle(text, session=s)` or `with session.use(s)`),
+  and outside any request the voice session `commands.VOICE` (speaker,
+  HUD, notifications; `HEARD` is its hooks list). `session.text(name)` is a
+  session whose outputs are lines (`s.out.take()`). The old names
+  (`commands.PENDING`, `CONVO`, `FOLLOW_UP`, `DEEP_UNTIL[0]`, `RAW`,
+  `STREAM`, `_convo_at` ...) still work and follow the current session
+  (module `__getattr__` + live proxies, so `from commands import PENDING`
+  in a plugin does too); assigning `commands.RAW`/`STREAM`/`_convo_at` sets
+  the current session's, rebinding a container name raises. Writers moved
+  to the API: delilah.py (`VOICE.stream`), realtime.py (`commands.keep()`,
+  `VOICE.quiet` instead of patching `commands.notify`, its threads keep
+  the session), chat.py (no more patching of `commands.notify` /
+  `voice.speak`: a text session), actions/*.py (`current().pending` ...;
+  their direct `voice.speak`/`voice.stop` calls are `current().say()` /
+  `stop_talking()`).
+  `webserver.py` answers each device in its own process now (`Chats`: a
+  text session per device key, `chat.ask()` in a thread, given up on after
+  150 s); `"web": {"chat_workers": true}` keeps the old chat.py processes.
+  Tests: `tests/test_session.py` (interleaved sessions, outputs, the old
+  names, the server with two devices at once).
+  Still global, on purpose: `MODEL`/`NUM_CTX`/`AGENT` (re-set from settings
+  before every request, the same for everyone), `HEARD`/`SERVICE`/the HUD
+  status (the voice session's, the PC's), `CLAUDE_ASKED` (Claude Code is
+  the PC's), high mode (a file), notes, modes. A brain fallback notice
+  (`llm.NOTICE`) records which session it happened in, so a phone's isn't
+  said on the PC.

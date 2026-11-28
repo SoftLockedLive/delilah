@@ -10,7 +10,6 @@ import datetime
 import json
 import os
 import re
-import threading
 import time
 
 import adapters
@@ -18,10 +17,8 @@ import commands
 import llm
 import persona
 import settings
-import voice
-from commands import (action, clean, CONVO, convo, DEEP_UNTIL, DONE, ENROLL,
-                      ENROLL_OTHER, FOLLOW_SOFT, FOLLOW_UP, HIGH_FILE,
-                      music_playing, offline, PENDING, PRIVATE_SHOW, realtime_brain, sh,
+from commands import (action, clean, convo, current, HIGH_FILE,
+                      music_playing, offline, realtime_brain, sh,
                       Sorry, status, talk, user_command)
 from actions.info import weather
 from actions.planner import _brief, schedule
@@ -85,15 +82,15 @@ def set_mode(mode):
     old = modes.current()
     modes.choose(new)
     modes.poll()                            # in force now: no second announcement
-    status(mode=modes.current())
+    commands.VOICE.status(mode=modes.current())   # the PC's HUD, whoever asked
     line = {"gaming": "Gaming mode. No pop-ups, Claude waits, and I'll ask before reading messages.",
             "focus": "Focus mode. Messages wait until you're done.",
             "quiet": "Quiet mode. I won't say anything unless you ask.",
             "normal": "Back to normal."}[new]
     if new == "normal" and old != "normal" and modes.summary():
         line += " You missed %s. Want to hear it?" % modes.summary()
-        PENDING.clear()
-        PENDING.update(kind="digest", text="", at=time.monotonic())
+        current().pending.clear()
+        current().pending.update(kind="digest", text="", at=time.monotonic())
     return persona.NAME, line, line
 
 
@@ -105,7 +102,7 @@ def missed():
     if not line:
         line = "Nothing. You're all caught up."
         return persona.NAME, line, line
-    PRIVATE_SHOW[0] = "Reading what you missed"
+    current().private_show = "Reading what you missed"
     return persona.NAME, "Reading what you missed", line
 
 
@@ -118,11 +115,11 @@ def my_voice(do):
     if (do == "learn" or do.startswith("other ")) and not os.path.exists(speaker.MODEL):
         raise Sorry("I need the voice recognition model first. Run the fetch models script")
     if do == "learn":
-        ENROLL.set()
+        current().enroll.set()
         return ""
     if do.startswith("other "):             # "learn my roommate's voice"
-        ENROLL_OTHER[0] = do[6:].strip() or "guest"
-        ENROLL.set()
+        current().enroll_other = do[6:].strip() or "guest"
+        current().enroll.set()
         return ""
     if do == "forget others":
         line = ("Forgotten. I only know your voice now."
@@ -147,7 +144,7 @@ def my_voice(do):
 @action("(internal) instant small-talk replies", kind="which reply")
 def chat(kind):
     # "talk": something said about themselves ("I'm bored"): conversation
-    line = talk(commands.RAW) if kind == "talk" else persona.small_talk(kind)
+    line = talk(current().raw) if kind == "talk" else persona.small_talk(kind)
     return persona.NAME, line, line
 
 
@@ -178,9 +175,9 @@ def good_morning():
 def sign_off():
     """She was told to stop: a short goodbye, then silence."""
     def bye():
-        voice.speak(persona.small_talk("stopped"), None, True)
-        DONE.set()                          # ...and the "stopped listening" beep
-    threading.Thread(target=bye, daemon=True).start()
+        current().say(persona.small_talk("stopped"), None, True)
+        current().done.set()                # ...and the "stopped listening" beep
+    current().spawn(bye)
 
 
 # --- who she is and what she thinks with (settings.py) ----------------------
@@ -234,7 +231,7 @@ def switch_brain(which):
             os.remove(HIGH_FILE)
         except OSError:
             pass
-        DEEP_UNTIL[0] = 0.0
+        current().deep_until = 0.0
     line = "Okay, thinking with %s now." % brain_line(conf)
     if conf.get("kind") == "realtime":
         import realtime
@@ -298,7 +295,7 @@ def rename(name):
     if pretty == persona.NAME:
         line = "That's already my name."
         return persona.NAME, line, line
-    PENDING.update(kind="rename", text=pretty, at=time.monotonic())
+    current().pending.update(kind="rename", text=pretty, at=time.monotonic())
     line = "Change my name to %s? You'd call me hey %s from then on." % (pretty, pretty)
     return persona.NAME, line, line
 
@@ -344,7 +341,7 @@ def save_skill(name, when, steps):
     steps = steps.strip()
     if not re.search(r"[a-z]", steps, re.I):
         raise Sorry("What should the skill do?")
-    PENDING.update(kind="skill", text=json.dumps([name, when, steps]), at=time.monotonic())
+    current().pending.update(kind="skill", text=json.dumps([name, when, steps]), at=time.monotonic())
     short = re.sub(r"\s+", " ", re.sub(r"(?m)^\s*\d+[.)]\s*", "", steps)).strip()
     exists = skills.find(name) is not None
     line = "%s skill, %s: %s %s" % ("Replace the" if exists else "New",
@@ -375,7 +372,7 @@ def recall(about="", when=""):
         confirm=True)
 def about_me(fact):
     fact = re.sub(r"\s+", " ", fact).strip().rstrip(".") + "."
-    PENDING.update(kind="about me", text=fact, at=time.monotonic())
+    current().pending.update(kind="about me", text=fact, at=time.monotonic())
     line = "Add to what I know about you: %s Okay?" % fact
     return persona.NAME, line, line
 
@@ -385,13 +382,13 @@ def hush():
     """Told to stop: she goes quiet at once and stops listening. No spoken
     goodbye (talking after "stop" is the opposite of stopping): the beep
     says she heard."""
-    talking = voice.stop()
+    talking = current().stop_talking()
     if not talking and not convo() and music_playing():
         adapters.media().control("pause")   # "stop" with nothing being said
-    FOLLOW_UP.clear()
-    FOLLOW_SOFT.clear()
-    PENDING.clear()
-    CONVO.clear()
-    DEEP_UNTIL[0] = 0.0
-    DONE.set()
+    current().follow_up.clear()
+    current().follow_soft.clear()
+    current().pending.clear()
+    current().convo.clear()
+    current().deep_until = 0.0
+    current().done.set()
     return None

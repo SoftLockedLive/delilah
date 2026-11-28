@@ -685,7 +685,7 @@ def run():
     voice.load()
     import webserver
     webserver.start(ears)           # the phone app + the settings page (HTTPS)
-    commands.STREAM = True          # model replies are spoken as they come
+    commands.VOICE.stream = True    # model replies are spoken as they come
     proactive.start()               # heads-ups: calendar, downloads, Claude
     persona.refresh()
     name_test = [0.0, 0]                    # [until when, times heard]
@@ -703,7 +703,7 @@ def run():
         and how long reading it took, for timing.py."""
         def run():
             t0, before = time.monotonic(), voice.SOUND_AT[0]
-            commands.handle(text, False, follow)
+            commands.handle(text, False, follow, session=commands.VOICE)
             if timed is None:
                 return
             first = voice.SOUND_AT[0] if voice.SOUND_AT[0] > before else None

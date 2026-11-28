@@ -448,7 +448,8 @@ delilah replay --tune-wake   try wake-word settings on your own voice, suggest t
 ```
 
 `chat.py` is the same assistant by keyboard (JSON lines on stdin/stdout);
-the web server runs one per paired phone.
+the web server uses the same code in its own process, one conversation
+(`session.py`) per paired phone.
 
 ## Tests
 
@@ -484,7 +485,8 @@ proactive.py      heads-ups; modes.py the modes
 memory.py, history.py, skills.py, texts.py, claudecode.py, timing.py
 hud.py, face.py   the HUD
 webserver.py      HTTPS for the settings page and the phone app; web/ the page;
-                  webapi.py its backend; chat.py one per phone; docs/SERVER-API.md
+                  webapi.py its backend; chat.py typed talk (a session per phone,
+                  session.py); docs/SERVER-API.md
 systemd/          unit templates; extras/ Waybar, mako, PipeWire, Claude Code snippets
 ```
 

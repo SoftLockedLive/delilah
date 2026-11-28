@@ -34,6 +34,7 @@ that brain is the one in use (`delilah brain use live`).
 """
 
 import base64
+import contextvars
 import datetime
 import json
 import os
@@ -265,12 +266,9 @@ def instructions():
 
 def remember(role, text):
     """Keep the live talk in the shared conversation, so local mode (and the
-    next live session) know what was said."""
-    commands.convo()
-    commands.CONVO.append({"role": role, "content": text})
-    commands._convo_at = time.monotonic()
-    for hear in commands.HEARD:
-        hear(role, text)
+    next live session) know what was said. (The session in use: the voice
+    one, or a phone's typed chat.)"""
+    commands.keep(role, text)
 
 
 def recent():
@@ -322,7 +320,10 @@ class Session:
                 "output": {"format": {"type": "audio/pcm", "rate": RATE_OUT},
                            "voice": self.voice, "speed": SPEED}}
         self.send({"type": "session.update", "session": session})
-        threading.Thread(target=self.receive, daemon=True).start()
+        # (in the session that opened it: a phone's typed chat keeps its
+        # tool calls, drafts and lines to itself)
+        threading.Thread(target=contextvars.copy_context().run, args=(self.receive,),
+                         daemon=True).start()
 
     # --- sending -------------------------------------------------------------
     def send(self, event):
@@ -406,7 +407,8 @@ class Session:
                 self.cost += add_cost(self.model, r["usage"])
             calls = [it for it in r.get("output", []) if it.get("type") == "function_call"]
             if calls and r.get("status") == "completed":
-                threading.Thread(target=self.run_tools, args=(calls,), daemon=True).start()
+                threading.Thread(target=contextvars.copy_context().run,
+                                 args=(self.run_tools, calls), daemon=True).start()
             else:
                 if commands._status.get("working") == "Thinking":
                     commands.status(working="")
@@ -440,7 +442,7 @@ class Session:
                 args = {k: str(v) for k, v in args.items()
                         if k in wanted and v not in (None, "", "null", "none")}
                 print("   live -> %s(%s)" % (name, args), flush=True)
-                commands.RAW = ""           # no stale local sentence: the args are it
+                commands.current().raw = ""     # no stale local sentence: the args are it
                 done = commands.perform([(name, args)])
                 r = done[0] if done else "done"
                 result = ("%s. %s" % (r[0], r[1]) if isinstance(r, tuple) else str(r))[:1500]
@@ -561,7 +563,7 @@ def screenshot():
 
 def _silence_local():
     _patched["speak"], _patched["Stream"] = voice.speak, voice.Stream
-    _patched["notify"] = commands.notify
+    commands.VOICE.quiet = True             # her answers shown, never said (Session.show)
 
     class Silent:
         def __init__(self, *a, **k):
@@ -574,14 +576,12 @@ def _silence_local():
             pass
     voice.speak = lambda *a, **k: None
     voice.Stream = Silent
-    commands.notify = lambda title, body="", cue=False, aloud=True, say=None: \
-        _patched["notify"](title, body, cue, False, None)
 
 
 def _restore_local():
     if _patched:
         voice.speak, voice.Stream = _patched["speak"], _patched["Stream"]
-        commands.notify = _patched["notify"]
+        commands.VOICE.quiet = False
         _patched.clear()
 
 

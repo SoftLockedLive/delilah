@@ -13,7 +13,7 @@ import urllib.request
 import commands
 import persona
 import texts
-from commands import action, CL, clean, NO, PENDING, Sorry, TEXT_SENT, working, YES
+from commands import action, CL, clean, current, NO, Sorry, working, YES
 
 
 # --- texting for the user ---------------------------------------------------------
@@ -37,8 +37,8 @@ def contact_name(word):
 def offer_text(job):
     """Hold a drafted text until the user says yes, and ask."""
     job = dict(job, draft=texts.polish(job["draft"]))     # "Okay", capital first letter
-    PENDING.clear()
-    PENDING.update(kind="text", text=job["draft"], job=job, at=time.monotonic(),
+    current().pending.clear()
+    current().pending.update(kind="text", text=job["draft"], job=job, at=time.monotonic(),
                    fresh=True)
     print("   text for %s (style from %d of the user's texts): %r"
           % (job["name"], len(job["mine"]), job["draft"]), flush=True)
@@ -79,8 +79,8 @@ def text_person(words, exact=""):
                 "I don't have a %s. Closest I've got is %s. Say it again with "
                 "the name as it's saved." % (heard, " or ".join(names)))
         # the next thing said is the name; what to tell them is kept
-        PENDING.clear()
-        PENDING.update(kind="text who", text=job.get("what", ""), at=time.monotonic())
+        current().pending.clear()
+        current().pending.update(kind="text who", text=job.get("what", ""), at=time.monotonic())
         return persona.NAME, line, line
     if exact.strip() and job.get("name") and job["name"].split()[0].lower() in exact.lower():
         exact = ""                          # "What is Sam up to?": not dictated, invented
@@ -90,8 +90,8 @@ def text_person(words, exact=""):
         job["draft"] = exact
         print("   text: the user's exact words", flush=True)
     if not job.get("what") and not exact:   # "text Jake Smith": and say what?
-        PENDING.clear()
-        PENDING.update(kind="text what", text=job["name"].lower(), at=time.monotonic())
+        current().pending.clear()
+        current().pending.update(kind="text what", text=job["name"].lower(), at=time.monotonic())
         line = "Text %s what?" % job["name"]
         return persona.NAME, line, line
     ask = offer_text(job)
@@ -142,7 +142,7 @@ def answer_text(offer, said):
                     r"send(?: it| that| the (?:text|message)(?: message)?| this)?\b", said)
     if not (send or (offer.get("fresh") and YES.match(said))):
         # something else was said: the draft stays, unsent, for three minutes
-        PENDING.update(offer, fresh=False)
+        current().pending.update(offer, fresh=False)
         return None
     try:
         with working("send_text"):          # Google Messages takes a few seconds
@@ -153,5 +153,5 @@ def answer_text(offer, said):
     print("   text to %s: %s" % (job["name"], "handed to the phone" if ok else "FAILED"),
           flush=True)
     if ok:
-        TEXT_SENT.set()                     # the conversation ends after "Sent."
+        current().text_sent.set()                     # the conversation ends after "Sent."
     return "Sent." if ok else "Your phone didn't take it. Nothing was sent."

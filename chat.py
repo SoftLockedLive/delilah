@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Delilah by keyboard: the same commands and conversation, typed, no voice.
 
-Another program (the web server, webserver.py, starts one per paired phone;
-a launcher, a chat window) starts this and keeps it running. One JSON object per line each way:
+A launcher or a chat window starts this and keeps it running. One JSON
+object per line each way:
 
     in:   {"text": "open steam on the right monitor"}
     out:  {"lines": [{"text": "Steam, coming up.", "detail": ""}]}
@@ -16,116 +16,64 @@ a launcher, a chat window) starts this and keeps it running. One JSON object per
 Everything goes through commands.handle(), exactly as if it had been heard,
 so the rules, the local model, her memory and her offers all work the same.
 What differs: nothing is said aloud and no desktop notification is shown;
-what she would have said comes back as text instead. It is its own process,
-so a typed conversation and a spoken one don't share a thread of talk.
+what she would have said comes back as text instead. Each typed
+conversation is a session of its own (session.text), so it doesn't share a
+thread of talk, or a waiting yes/no, with the spoken one. The web server
+(webserver.py) uses the same take()/ask() in its own process, one session
+per paired phone, instead of starting this program.
 
 Try it by hand:   .venv/bin/python chat.py   then type {"text": "what time is it"}
 """
 
 import json
 import os
-import re
 import sys
-import threading
 import time
-
-# The answers go out on the real stdout; everything commands.py prints (its
-# log) and anything a started program writes goes to the journal instead.
-OUT = os.fdopen(os.dup(1), "w")
-os.dup2(2, 1)
 
 import commands
 import history
 import persona
 import realtime
+import session
 import voice
 
-LINES = []                      # what she has said since the last answer
-LOCK = threading.Lock()
+
+def new_session(name="chat"):
+    """A typed conversation of its own (session.text): what she says comes
+    back as lines; typed talk is kept in history.py, as before."""
+    return session.text(name, hear=[history.heard])
 
 
-def add(text, detail=""):
-    text = " ".join(str(text or "").split())
-    detail = str(detail or "").strip()
-    if not text:
-        return
-    with LOCK:
-        if LINES and LINES[-1]["text"] == text:
-            return
-        LINES.append({"text": text, "detail": "" if detail == text else detail})
-
-
-def notify(title, body="", cue=False, aloud=True, say=None):
-    """Stands in for commands.notify: the reply as text."""
-    commands.SAID[0] = None
-    if cue:
-        return
-    # the body is either the user's own words in quotes (not worth showing
-    # back) or the detail of the answer (a homework list, a file path)
-    text, detail = say or persona.say(title), "" if body.startswith("“") else body
-    if "\n" in detail.strip():             # a list: said in one line, then shown
-        text = re.split(r"(?<=[.!?]) ", text)[0]
-        if text[:8] == detail.strip()[:8]:  # no summary, just the list read out
-            text = title
-    elif say and detail:                    # the written form reads better than
-        text, detail = detail, ""           # the spoken one ("36°C", not "36 degrees")
-    add(text, detail)
-
-
-class Silent:
-    """Stands in for voice.Stream: the whole reply is returned anyway."""
-    def __init__(self, *a, **k):
-        pass
-
-    def feed(self, piece):
-        pass
-
-    def close(self):
-        pass
-
-
-commands.notify = notify
-commands.STREAM = False
-commands.WORKING_DELAY = 1e9     # no ticks or PC pop-ups for a phone chat: the phone shows dots
-voice.speak = lambda text, name=None, force=False: add(text)   # "Let me find out."
-voice.Stream = Silent
-voice.stop = lambda: False
-
-waiting = []                    # "tell Claude" with no message: the next line is it
-
-
-TYPED = {"session": None, "used": 0.0}   # the live brain's OpenAI text session
-
-
-def typed_live(text):
+def typed_live(s, text):
     """Typed to while the live brain is in use: OpenAI, text
     in and out (cheap: no audio). Answers to her drafts ("send it") are settled here, as always."""
-    if commands.PENDING:
+    if s.pending:
         r = commands.answer_pending(text)
         if r is not None:
-            commands.TEXT_SENT.clear()
-            add(r[2] if isinstance(r, tuple) else persona.say(r))
+            s.text_sent.clear()
+            s.out.add(r[2] if isinstance(r, tuple) else persona.say(r))
             return
-    s = TYPED["session"]
-    if s is None or s.closed or s.over.is_set() or time.monotonic() - TYPED["used"] > 600:
-        if s:
-            s.close()
-        s = TYPED["session"] = realtime.Session(text=True)
-    TYPED["used"] = time.monotonic()
-    s.replies = []
+    typed = s.extra.setdefault("typed", {"session": None, "used": 0.0})  # the live brain's OpenAI text session
+    live = typed["session"]
+    if live is None or live.closed or live.over.is_set() or time.monotonic() - typed["used"] > 600:
+        if live:
+            live.close()
+        live = typed["session"] = realtime.Session(text=True)
+    typed["used"] = time.monotonic()
+    live.replies = []
     realtime.remember("user", text)
-    s.send({"type": "conversation.item.create", "item": {
+    live.send({"type": "conversation.item.create", "item": {
         "type": "message", "role": "user",
         "content": [{"type": "input_text", "text": text}]}})
-    s.respond()
+    live.respond()
     start = time.monotonic()
     time.sleep(0.2)
-    while s.busy.is_set() and time.monotonic() - start < 120:
+    while live.busy.is_set() and time.monotonic() - start < 120:
         time.sleep(0.1)
-    for line in s.replies:
-        add(line)
-    if not s.replies:
-        add("Hm, I didn't get an answer back. Try again?")
+    for line in live.replies:
+        s.out.add(line)
+    if not live.replies:
+        s.out.add("Hm, I didn't get an answer back. Try again?")
 
 
 # Said into the phone app (device "phone"): music and volume are the
@@ -133,7 +81,6 @@ def typed_live(text):
 # the phone as instructions it carries out itself ("skip this song" with the
 # phone in a pocket).
 PHONE_SIDE = {"media", "volume"}
-PHONE = []                      # instructions for the phone from the last request
 PHONE_SAYS = {"play": "Playing.", "pause": "Paused.", "next": "Next song.", "previous": "Going back.",
               "up": "Louder.", "down": "Quieter.", "mute": "Muted.", "unmute": "Sound's back."}
 
@@ -147,50 +94,63 @@ def for_phone(text):
     return [{"action": name, **{k: str(v) for k, v in args.items()}} for name, args in found]
 
 
-def take(text, who=None, device=None):
-    """who: ignored (kept for older clients; the brain in settings decides
-    how she answers). device "phone": music and volume commands go back to
-    the phone instead of being run on the PC."""
+def take(s, text, who=None, device=None):
+    """One typed request in session s (run inside session.use(s)). Returns
+    the instructions for the phone, if any. who: ignored (kept for older
+    clients; the brain in settings decides how she answers). device "phone":
+    music and volume commands go back to the phone instead of being run on
+    the PC."""
     text = text.strip()
     if not text:
-        return
+        return []
     persona.refresh()
     if device == "phone":
         cmds = for_phone(text)
         if cmds:
-            PHONE.extend(cmds)
             for c in cmds:
                 key = c.get("do") or c.get("change", "")
-                add(PHONE_SAYS.get(key) or ("Volume %s%%." % key if key.isdigit() else "Done."))
-            return
+                s.out.add(PHONE_SAYS.get(key) or ("Volume %s%%." % key if key.isdigit() else "Done."))
+            return cmds
     if realtime.usable():
         try:
-            typed_live(text)
-            return
+            typed_live(s, text)
+            return []
         except Exception as e:      # offline, over the cap...: the local way below
             print("chat: typed live failed (%r), using the text brain" % e, flush=True)
-            TYPED["session"] = None
+            s.extra.pop("typed", None)
+    waiting = s.extra.setdefault("waiting", [])  # "tell Claude" with no message: the next line is it
     if waiting:
         waiting.pop()(text)
-        return
+        return []
     try:
         # Typed lines are always meant for her, so each one is a fresh
         # request ("grades" is a command, not small talk) unless she just
         # asked something: then it is read as the answer ("yeah", "frost").
         said = commands.convo()
         asked = bool(said) and said[-1]["content"].rstrip().endswith("?")
-        known = commands.match(text) and not commands.PENDING
-        commands.handle(text, follow=asked and not known)
+        known = commands.match(text) and not s.pending
+        commands.handle(text, follow=asked and not known, session=s)
     except Exception as e:      # a bug shouldn't end in silence
         print("chat: %r failed: %r" % (text, e), flush=True)
-        add("Sorry, that went wrong.")
-    while not commands.DICTATION.empty():       # she'd record a message now
-        waiting[:] = [commands.DICTATION.get()]
-        add("Go ahead: type what Claude should get.")
-    if commands.ENROLL.is_set():                # needs the microphone
-        commands.ENROLL.clear()
-        add("I need to hear you for that. Say “hey %s, learn my voice” at the PC." % persona.NAME)
+        s.out.add("Sorry, that went wrong.")
+    while not s.dictation.empty():              # she'd record a message now
+        waiting[:] = [s.dictation.get()]
+        s.out.add("Go ahead: type what Claude should get.")
+    if s.enroll.is_set():                       # needs the microphone
+        s.enroll.clear()
+        s.out.add("I need to hear you for that. Say “hey %s, learn my voice” at the PC." % persona.NAME)
     time.sleep(0.05)            # her sign-off comes from its own thread
+    return []
+
+
+def ask(s, req):
+    """One request ({"text": ..., "device": ...}) -> the answer to send back:
+    {"lines": [...], "phone": [...]}. One at a time per session."""
+    text = str(req.get("text", ""))[:2000]
+    with s.lock, session.use(s):
+        phone = take(s, text, req.get("who"), req.get("device"))
+        lines = s.out.take()
+    return {"lines": lines, **({"phone": phone} if phone else {})}
 
 
 def tts(text):
@@ -213,25 +173,24 @@ def tts(text):
 
 
 def main():
-    commands.HEARD.append(history.heard)    # typed talk is kept too (history.py)
+    # The answers go out on the real stdout; everything commands.py prints (its
+    # log) and anything a started program writes goes to the journal instead.
+    out = os.fdopen(os.dup(1), "w")
+    os.dup2(2, 1)
+    s = new_session("chat")
+    session.DEFAULT[0] = s          # this process has no voice: anything outside a request answers here too
     for raw in sys.stdin:
         try:
             req = json.loads(raw)
             text = str(req.get("text", ""))[:2000]
-            who = req.get("who")
-            device = req.get("device")
         except (ValueError, AttributeError):
             continue
         if req.get("tts"):                  # {"tts": true, "text": ...}: her voice as a WAV
-            OUT.write(json.dumps({"wav": tts(text)}) + "\n")
-            OUT.flush()
+            out.write(json.dumps({"wav": tts(text)}) + "\n")
+            out.flush()
             continue
-        take(text, who, device)
-        with LOCK:
-            lines, LINES[:] = list(LINES), []
-        phone, PHONE[:] = list(PHONE), []
-        OUT.write(json.dumps({"lines": lines, **({"phone": phone} if phone else {})}) + "\n")
-        OUT.flush()
+        out.write(json.dumps(ask(s, req)) + "\n")
+        out.flush()
 
 
 if __name__ == "__main__":

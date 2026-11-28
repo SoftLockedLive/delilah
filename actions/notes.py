@@ -12,7 +12,7 @@ import time
 
 import llm
 import persona
-from commands import (action, _as_said, clean, HOME, key_words, offline, PENDING,
+from commands import (action, _as_said, clean, current, HOME, key_words, offline,
                       realtime_brain, Sorry)
 from actions.planner import planner_reminders, reminders
 
@@ -124,7 +124,7 @@ def note_forget(about):
     if clean(about) in ("everything", "all of it", "it all", "all my notes"):
         if not items:
             raise Sorry("There's nothing to forget")
-        PENDING.update(kind="forget", text="", at=time.monotonic())
+        current().pending.update(kind="forget", text="", at=time.monotonic())
         line = "Forget all %d things you told me?" % len(items)
         return persona.NAME, line, line
     gone = notes_about(about)

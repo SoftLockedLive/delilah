@@ -207,14 +207,20 @@ def _from_openai(msg):
 # Set when a call had to fall back to the local model; commands.handle()
 # says it once ("OpenAI isn't answering, I'm on the local one").
 NOTICE = [None]
+NOTICE_BY = [None]              # ...in whose conversation (session.py): a phone's isn't said on the PC
 _down = {"name": None, "until": 0.0}
+
+
+def _notice(name):
+    import session
+    NOTICE[0], NOTICE_BY[0] = name, session.current()
 
 
 def _fallback(conf, e):
     import time
     print("   brain %s failed (%s): local model instead" % (conf["name"], e), flush=True)
     _down.update(name=conf["name"], until=time.monotonic() + 60)
-    NOTICE[0] = conf["name"]
+    _notice(conf["name"])
     return settings.brain("local")
 
 
@@ -224,7 +230,7 @@ def _pick():
     if conf["name"] == "local":
         return conf
     if conf["kind"] == "openai" and conf.get("key") and not settings.key(conf):
-        NOTICE[0] = conf["name"]
+        _notice(conf["name"])
         return settings.brain("local")      # its key file is missing
     if _down["name"] == conf["name"] and time.monotonic() < _down["until"]:
         return settings.brain("local")      # failed a moment ago: don't wait on it again

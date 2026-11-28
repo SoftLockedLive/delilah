@@ -16,7 +16,7 @@ import commands
 import llm
 import persona
 import providers
-from commands import action, clean, key_words, PENDING, Sorry
+from commands import action, clean, current, key_words, Sorry
 
 
 NOT_SET_UP = "No calendar is set up. The README's Calendar part says how."
@@ -132,15 +132,15 @@ def add_event(what, when=""):
         try:
             title, day, at = parse_event(said)
         except Exception:
-            if not commands.RAW:
+            if not current().raw:
                 raise
-            title, day, at = parse_event(commands.RAW)   # spoken in one go ("add X friday at 3")
+            title, day, at = parse_event(current().raw)   # spoken in one go ("add X friday at 3")
     except Sorry:
         raise
     except Exception:
         raise Sorry("I didn't get the day for that. Try: add dentist to my "
                     "calendar on Friday at 3")
-    PENDING.update(kind="event", text=json.dumps(
+    current().pending.update(kind="event", text=json.dumps(
         [title, day.isoformat(), at.strftime("%H:%M") if at else None]),
         at=time.monotonic())
     line = "Add %s on %s?" % (title, spoken_when(day, at))
@@ -387,7 +387,7 @@ def _check_mail(days):
         said = "I couldn't check your email right now."
     finally:
         _busy.release()
-    commands.PRIVATE_SHOW[0] = "Reading your email"   # spoken, never shown
+    current().private_show = "Reading your email"   # spoken, never shown
     commands.notify(persona.NAME, said, say=said)
 
 
@@ -403,6 +403,6 @@ def email_digest(days="1"):
         days = 1
     if not _busy.acquire(blocking=False):
         raise Sorry("I'm already checking your email")
-    threading.Thread(target=_check_mail, args=(days,), daemon=True).start()
+    current().spawn(_check_mail, days)       # its answer goes where the question came from
     line = "Checking your email. Give me a minute."
     return persona.NAME, line, line

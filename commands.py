@@ -13,8 +13,6 @@ and handle(). It imports actions/ at its very end and re-exports every
 name, so the rest of Delilah still uses commands.<name> for everything.
 """
 
-import collections
-import queue
 import shlex
 import shutil
 import configparser
@@ -37,9 +35,11 @@ import adapters
 import claudecode
 import llm
 import persona
+import session
 import settings
 import texts
 import voice
+from session import current, use, Session
 
 HOME = os.path.expanduser("~")
 MODEL = settings.LOCAL["model"]              # use_brain() sets these before
@@ -259,24 +259,32 @@ def hide_texts(why):
 
 # The words of a text she reads (or "what did I miss") are spoken but never
 # put on screen (HUD, Waybar, notification) unless texts_shown(): the next
-# notify() shows this instead. Set by answer_pending and missed().
-PRIVATE_SHOW = [None]
+# notify() shows this instead. Set by answer_pending and missed()
+# (current().private_show).
 
 
 def notify(title, body="", cue=False, aloud=True, say=None):
-    """Show a notification and say it (say= if given, else the title). Give
+    """Her answer: shown and said, the way the current session does it (the
+    voice session: _voice_notify; a phone: a line of text)."""
+    current().show(title, body, cue, aloud, say)
+
+
+def _voice_notify(title, body="", cue=False, aloud=True, say=None):
+    """The voice session's notify: show a notification and say it (say= if
+    given, else the title). Give
     app "Delilah" no notification sound in your notification daemon (so
     nothing talks over the voice); cue=True plays the cue sound (settings
     "sounds") instead, as the "I'm listening" sign."""
+    s = current()
     on_screen = None                        # what the HUD/Waybar show instead of the words
-    if PRIVATE_SHOW[0] and not cue:
-        hidden, PRIVATE_SHOW[0] = PRIVATE_SHOW[0], None
+    if s.private_show and not cue:
+        hidden, s.private_show = s.private_show, None
         if not texts_shown():
             say = say or persona.say(title)
             title, body, on_screen = persona.NAME, hidden, hidden
     if not hud_shows_lines():
         adapters.notify().show(title, body, timeout_ms=6000 if say else 4000)
-    if llm.NOTICE[0] and not cue and aloud:    # a brain fell back: say so once
+    if llm.NOTICE[0] and llm.NOTICE_BY[0] in (None, s) and not cue and aloud:   # a brain fell back: say so once
         gone, llm.NOTICE[0] = llm.NOTICE[0], None
         voice.speak("%s isn't answering, so I'm on the local model." % (
             "OpenAI" if gone in ("openai", "live") else gone))
@@ -285,17 +293,15 @@ def notify(title, body="", cue=False, aloud=True, say=None):
                **({"heard": body.strip("“”")} if body.startswith("“") else {}))
     if cue:
         cue_sound()
-    elif aloud and not (say and say == SAID[0]):    # not said twice
+    elif aloud and not (say and say == s.said):    # not said twice
         voice.speak(say or persona.say(title))
-    SAID[0] = None
+    s.said = None
 
 
 # Replies the models write are spoken WHILE they are being written (a
-# sentence at a time) when STREAM is on; delilah.py turns it on for the
-# running service. SAID holds a reply that was already spoken that way, so
-# notify() shows it without saying it again.
-STREAM = False
-SAID = [None]
+# sentence at a time) when the session's stream is on; delilah.py turns it on
+# for the voice session (VOICE.stream). current().said holds a reply that was
+# already spoken that way, so notify() shows it without saying it again.
 
 
 def fetch(url, timeout=8):
@@ -351,12 +357,12 @@ def number(word):
 
 # --- Claude Code -------------------------------------------------------------
 
-DICTATION = queue.Queue()       # the listener records a long message for these
-FOLLOW_UP = threading.Event()
-# Set with FOLLOW_UP when she did NOT ask anything: she just stays with you
-# for a moment after any reply, in case you have more to say. (Skipped while
-# music is playing: pausing it to listen after every command would be worse.)
-FOLLOW_SOFT = threading.Event()
+# Per conversation (current().<name>): dictation (the listener records a
+# long message for these), follow_up (keep listening for a reply), and
+# follow_soft, set with follow_up when she did NOT ask anything: she just
+# stays with you for a moment after any reply, in case you have more to say.
+# (Skipped while music is playing: pausing it to listen after every command
+# would be worse.)
 ENDS_TALK = {"goodnight", "lock", "hush", "tell_claude", "my_voice", "live_mode"}   # nothing after these
 STOPWORDS = set("the a an and or but that this with have has had from your "
                 "about what when where which will would could should their "
@@ -372,31 +378,29 @@ def key_words(text):
 
 def _as_said(pattern):
     """The words after the trigger, as heard (capitals kept)."""
-    m = re.search(pattern, RAW, re.I | re.S)
+    m = re.search(pattern, current().raw, re.I | re.S)
     return re.sub(r"\s+", " ", m[1]).strip(" ,.!?") if m else ""
 
 
-DONE = threading.Event()        # the conversation just ended: delilah.py beeps
-CONFUSED = [0]                  # replies in a row she couldn't make sense of
-ENROLL = threading.Event()      # "learn my voice": delilah.py runs it
-ENROLL_OTHER = [None]           # ...or whose voice instead ("roommate"), as not-you
-
-
-# After "Claude has replied" she listens without her name so "read it"
-# works, but the user is usually answering Claude right then (dictating into
-# the terminal): until her name is said, only words about Claude's reply or a
-# stop are hers. (Without this she once heard a whole dictated prompt for Claude,
-# re-ran an old text request and said "I didn't quite catch that".)
-CLAUDE_ONLY = threading.Event()
+# Per conversation too: done (it just ended: delilah.py beeps), confused
+# (replies in a row she couldn't make sense of), enroll / enroll_other
+# ("learn my voice", or whose voice instead: delilah.py runs it), and
+# claude_only: after "Claude has replied" she listens without her name so
+# "read it" works, but the user is usually answering Claude right then
+# (dictating into the terminal): until her name is said, only words about
+# Claude's reply or a stop are hers. (Without this she once heard a whole
+# dictated prompt for Claude, re-ran an old text request and said "I didn't
+# quite catch that".)
 
 
 def stay(claude_only=False):
+    s = current()
     if claude_only:
-        CLAUDE_ONLY.set()
+        s.claude_only.set()
     else:
-        CLAUDE_ONLY.clear()
-    FOLLOW_SOFT.set()
-    FOLLOW_UP.set()   # she asked something / is chatting: keep listening
+        s.claude_only.clear()
+    s.follow_soft.set()
+    s.follow_up.set()   # she asked something / is chatting: keep listening
 
 
 def about_claude(text):
@@ -409,7 +413,6 @@ def about_claude(text):
                           r"(?:read it|read that|read it out|read it to me|repeat it|"
                           r"what did (?:it|he|they) say|whatd (?:it|he|they) say|"
                           r"what does it say|summari[sz]e it|give me the gist)\b", said))
-RAW = ""                        # the sentence being handled, as it was heard
 CL = r"(?:claude|claud|cloud|clawed|clod|clawd)"
 
 
@@ -908,25 +911,23 @@ def match(text):
     return [one] if one else None
 
 
-HISTORY = collections.deque(maxlen=3)       # (what was said, what was done)
-
-# The running conversation, as chat turns, so she can hold one: what you
-# said and what she said back (or did). Forgotten after CONVO_KEEP seconds
-# of silence, or when you say goodbye.
-CONVO = collections.deque(maxlen=24)
+# current().history: the last few (what was said, what was done).
+# current().convo: the running conversation, as chat turns, so she can hold
+# one: what you said and what she said back (or did). Forgotten after
+# CONVO_KEEP seconds of silence, or when you say goodbye.
 CONVO_KEEP = 300
-_convo_at = 0.0
 
 
 def convo():
-    if time.monotonic() - _convo_at > CONVO_KEEP:
-        CONVO.clear()
-    return list(CONVO)
+    s = current()
+    if time.monotonic() - s.convo_at > CONVO_KEEP:
+        s.convo.clear()
+    return list(s.convo)
 
 
-HEARD = []                      # callbacks(role, text): memory.py listens here
-TEXT_SENT = threading.Event()   # a text just went out: end the conversation
-END_AFTER = threading.Event()   # "not now" to a heads-up offer: same
+HEARD = []                      # callbacks(role, text) for the voice session: memory.py, history.py
+# (current().text_sent: a text just went out, end the conversation;
+# current().end_after: "not now" to a heads-up offer, same)
 STATUS = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-status.json")
 
 
@@ -938,7 +939,13 @@ SERVICE = [False]               # delilah.py run() sets it: a mic is there to he
 def status(state=None, who=None, **more):
     """For the Waybar chip and the HUD (hud.py): state (idle / listening /
     thinking / live), who, speaking (her voice is playing right now), and
-    the last thing said and heard (said, said_at, heard)."""
+    the last thing said and heard (said, said_at, heard). Only the voice
+    session has a HUD: from a phone's request this does nothing."""
+    current().status(state, who, **more)
+
+
+def _write_status(state=None, who=None, **more):
+    """The voice session's status: written for hud.py and Waybar."""
     with _status_lock:
         if state:
             _status.update(state=state, at=time.time())
@@ -956,15 +963,32 @@ def status(state=None, who=None, **more):
             pass
 
 
+# The voice loop's conversation: what the microphone hears is handled in it,
+# and its outputs are her voice, the HUD and desktop notifications. It is
+# current() whenever no other session is in use (delilah.py, proactive.py's
+# heads-ups, realtime.py). Late-bound lambdas: realtime.py and tests swap
+# voice.speak.
+VOICE = Session("voice",
+                say=lambda text, name=None, force=False: voice.speak(text, name, force),
+                show=lambda *a: _voice_notify(*a),
+                status=lambda state=None, who=None, **more: _write_status(state, who, **more),
+                aloud=True, hear=HEARD)
+session.DEFAULT[0] = VOICE
+
+
 def remember(you, she):
-    global _convo_at
+    keep("user", you)
+    keep("assistant", she)
+
+
+def keep(role, text):
+    """One line of the conversation (realtime.py adds the live talk here)."""
+    s = current()
     convo()                                 # drops a stale conversation first
-    CONVO.append({"role": "user", "content": you})
-    CONVO.append({"role": "assistant", "content": she})
-    _convo_at = time.monotonic()
-    for hear in HEARD:
-        hear("user", you)
-        hear("assistant", she)
+    s.convo.append({"role": role, "content": text})
+    s.convo_at = time.monotonic()
+    for hear in s.hear:
+        hear(role, text)
 
 
 def ask_model(text, follow=False):
@@ -1007,9 +1031,9 @@ def ask_model(text, follow=False):
         "volume(change=mute).\n"
         "Apps: %s.\nWebsites: %s." % (
             ", ".join(sorted(APP_ALIASES)), ", ".join(sorted(SITES))))
-    if HISTORY:
+    if current().history:
         system += "\nThe last things the user asked, oldest first:\n" + "\n".join(
-            "- “%s” (%s)" % turn for turn in HISTORY)
+            "- “%s” (%s)" % turn for turn in current().history)
     so_far = convo() if follow else []
     if so_far:
         system += (
@@ -1082,7 +1106,7 @@ NOT_IN_REPLY = {"hush", "good_morning", "read_claude"}   # mis-fired on "yeah"
 # commands.
 HIGHER_MODEL = "haiku"          # or "sonnet": smarter, a few seconds slower
 HIGHER_DIR = HOME + "/.local/share/delilah/ask"   # empty folder it runs in
-PENDING = {}                    # an offer she made and is waiting on
+# (current().pending: an offer she made and is waiting on)
 
 
 # High mode: "switch to the high model". Until "switch back", everything she
@@ -1130,18 +1154,17 @@ def brain(mode):
             os.remove(HIGH_FILE)
         except OSError:
             pass
-        DEEP_UNTIL[0] = 0.0
+        current().deep_until = 0.0
     line = persona.small_talk("high on" if mode == "high" else "high off")
     return persona.NAME, line, line
 
 
-DEEP_UNTIL = [0.0]              # until when follow-ups go to it unasked
-DEEP_KEEP = 180
+DEEP_KEEP = 180                 # current().deep_until: follow-ups go to it unasked
 
 
 def think_hard(question, image=None):
     answer = ask_higher(question, image)
-    DEEP_UNTIL[0] = time.monotonic() + DEEP_KEEP
+    current().deep_until = time.monotonic() + DEEP_KEEP
     return answer
 
 
@@ -1196,7 +1219,7 @@ def ask_higher(question, image=None):
          + persona.ABOUT_USER + "\n" + notes_brief()
          + ("" if persona.plain() else persona.MODEL), prompt]
     sorry = Sorry("I couldn't get my head around that one right now")
-    if not STREAM:
+    if not current().stream:
         try:
             out = subprocess.run(argv, cwd=HIGHER_DIR, env=env,
                                  stdin=subprocess.DEVNULL, capture_output=True,
@@ -1219,7 +1242,7 @@ def ask_higher(question, image=None):
         raise sorry
     killer = threading.Timer(120, proc.kill)
     killer.start()
-    answer, final, aloud = "", None, voice.Stream()
+    answer, final, aloud = "", None, current().voice_stream()
     try:
         for line in proc.stdout:
             try:
@@ -1243,7 +1266,7 @@ def ask_higher(question, image=None):
     answer = re.sub(r"\s+", " ", answer or final or "").strip()
     if not answer:
         raise sorry
-    SAID[0] = answer
+    current().said = answer
     return answer
 
 
@@ -1259,7 +1282,7 @@ def ask_higher_model(question=""):
         if not asked:
             raise Sorry("Ask it what?")
         question = asked[-1]
-    voice.speak(persona.small_talk("asking"))
+    current().say(persona.small_talk("asking"))
     answer = think_hard(question)
     return persona.NAME, answer, answer
 
@@ -1350,9 +1373,9 @@ def grab_screen():
 def look(question=""):
     if offline():
         raise Offline(persona.small_talk("offline"))
-    question = RAW.strip() or question or "What is on my screen?"
+    question = current().raw.strip() or question or "What is on my screen?"
     title = grab_screen()
-    voice.speak(persona.small_talk("looking"))
+    current().say(persona.small_talk("looking"))
     try:
         answer = think_hard(question + (" (The window is titled: %s)" % title
                                         if title else ""), SHOT)
@@ -1395,8 +1418,9 @@ def is_answer(text):
 def answer_pending(text):
     """If she is waiting on a yes/no to an offer, settle it. Returns the
     result to speak, or None if this wasn't an answer to it."""
-    offer = dict(PENDING, raw=text)
-    PENDING.clear()
+    s = current()
+    offer = dict(s.pending, raw=text)
+    s.pending.clear()
     if not offer or time.monotonic() - offer["at"] > (
             180 if offer["kind"].startswith("text") else 90):
         return None
@@ -1407,7 +1431,7 @@ def answer_pending(text):
         # her own name ("Delilah?") is someone calling her, not the answer
         bare = re.sub(r"\b(?:hey )?(?:delilah|%s)\b" % name_re(), " ", said)
         if said and not bare.strip():
-            PENDING.update({k: v for k, v in offer.items() if k != "raw"})
+            s.pending.update({k: v for k, v in offer.items() if k != "raw"})
             return ""
     if offer["kind"] == "text who":         # "Which Jake?" -> the name
         if NO.match(said) or not said:
@@ -1430,15 +1454,15 @@ def answer_pending(text):
         import modes
         if NO.match(said) or re.match(r"(?:later|not(?: now| yet| right now)?|skip(?: it)?|after|"
                                       r"hold (?:it|on|that))\b", said):
-            END_AFTER.set()                 # back to your game: stop listening
+            s.end_after.set()               # back to your game: stop listening
             return "Okay, it'll keep." if offer["kind"] == "digest" else "Okay, later."
         if YES.match(said) or re.match(r"(?:read it|read|go on|tell me|what does it say|"
                                        r"whats it say|what is it|who)\b", said):
             if offer["kind"] == "digest":
-                PRIVATE_SHOW[0] = "Reading what you missed"
+                s.private_show = "Reading what you missed"
                 return modes.read_out() or "Nothing, actually."
             modes.drop(offer["lines"])
-            PRIVATE_SHOW[0] = "Reading your message"
+            s.private_show = "Reading your message"
             return " ".join(modes.sentence(x) for x in offer["lines"])
         return None
     if NO.match(said):
@@ -1473,7 +1497,7 @@ def answer_pending(text):
     if offer["kind"] == "task":             # hand the job to Claude Code
         _send_to_claude(offer["text"])
         return ""
-    voice.speak(persona.small_talk("asking"))
+    s.say(persona.small_talk("asking"))
     try:
         return think_hard(offer["text"])
     except Sorry as e:
@@ -1508,12 +1532,12 @@ def talk(text):
                         "num_predict": 90},
             "messages": [{"role": "system", "content": system}] + convo()
             + [{"role": "user", "content": text}]}
-    if not STREAM:
+    if not current().stream:
         out = llm.chat(body, 60)
         said = re.sub(r"<think>.*?(?:</think>|$)", "",
                       out["message"].get("content") or "", flags=re.S)
         return re.sub(r"\s+", " ", said).strip()
-    said, aloud, thinking = "", voice.Stream(), None
+    said, aloud, thinking = "", current().voice_stream(), None
     for piece in llm.stream(body, 60):
         said += piece
         if thinking is None and len(said) >= 8:     # "<think>": not aloud
@@ -1528,7 +1552,7 @@ def talk(text):
     if thinking:
         aloud.feed(said)
     aloud.close()
-    SAID[0] = said
+    current().said = said
     return said
 
 
@@ -1595,7 +1619,7 @@ def converse(text):
             return talk(text)               # Claude unreachable: local
     # she's already thinking hard in this conversation: a real follow-up
     # ("but why does that go to one?") gets the same care, without asking
-    deep = time.monotonic() < DEEP_UNTIL[0]
+    deep = time.monotonic() < current().deep_until
     if deep and (hard or "?" in text or len(text.split()) >= 5):
         try:
             return think_hard(text)
@@ -1628,9 +1652,11 @@ class working:
     def __init__(self, name):
         self.label = WORKING_AS.get(name, "Working on it")
         self.done = threading.Event()
+        self.session = current()        # a phone's request: the phone shows its dots
 
     def __enter__(self):
-        threading.Thread(target=self.show, daemon=True).start()
+        if self.session.aloud:
+            self.session.spawn(self.show)
         return self
 
     def show(self):
@@ -1642,7 +1668,8 @@ class working:
 
     def __exit__(self, *exc):
         self.done.set()
-        status(working="")
+        if self.session.aloud:
+            status(working="")
 
 
 def perform(calls, retry=None):
@@ -1906,7 +1933,7 @@ def agent_turn(text, run=None):
         spoken = [r[2] if isinstance(r, tuple) else persona.say(r) for r in results]
         # She is now waiting on a yes/no (a drafted text, an event to add):
         # that question is said exactly as the tool put it, not reworded.
-        if PENDING or any(n in ENDS_TALK or n in AGENT_VERBATIM for n, _ in calls):
+        if current().pending or any(n in ENDS_TALK or n in AGENT_VERBATIM for n, _ in calls):
             return made, " ".join(spoken)
         messages.append({"role": "assistant", "content": msg.get("content") or "",
                          "tool_calls": msg["tool_calls"]})
@@ -1935,14 +1962,15 @@ def handle_agent(text, follow):
         print("brain unavailable: %r" % e, flush=True)
         return False                        # the old way still works
     print("%r -> %s (brain)\n   she said: %r" % (text, made, reply), flush=True)
-    CONFUSED[0] = 0
+    s = current()
+    s.confused = 0
     reply = reply or "Done."
-    HISTORY.append((text, "you ran " + "; ".join(n for n, _ in made) if made
+    s.history.append((text, "you ran " + "; ".join(n for n, _ in made) if made
                     else "you answered: " + reply))
     remember(text, reply if len(reply) <= 160 else reply[:160].rsplit(" ", 1)[0] + "...")
     notify(reply, quote, say=reply)
     if not any(n in ENDS_TALK for n, _ in made):
-        FOLLOW_UP.set()
+        s.follow_up.set()
     return True
 
 
@@ -1953,24 +1981,27 @@ WANTS_BROWSER = re.compile(
     r"directions|link|website|page)\b")
 
 
-def handle(text, dry=False, follow=False):
+def handle(text, dry=False, follow=False, session=None):
     """Act on one spoken sentence (see _handle); keeps the HUD's state right:
-    "thinking" while it runs, then "listening" if she waits on a reply."""
-    if not dry:
-        status("thinking", heard=text)
-    try:
-        return _handle(text, dry, follow)
-    finally:
-        if not dry:                         # only the service listens for a reply
-            status("listening" if FOLLOW_UP.is_set() and SERVICE[0] else "idle")
+    "thinking" while it runs, then "listening" if she waits on a reply.
+    session: whose conversation it is (default: current(), which outside a
+    request is the voice session VOICE)."""
+    with use(session):
+        if not dry:
+            status("thinking", heard=text)
+        try:
+            return _handle(text, dry, follow)
+        finally:
+            if not dry:                     # only the service listens for a reply
+                status("listening" if current().follow_up.is_set() and SERVICE[0] else "idle")
 
 
 def _handle(text, dry=False, follow=False):
     """Act on one spoken sentence. follow: it was said in reply to her,
     without the wake word."""
-    global RAW
-    RAW = text
-    voice.fresh()                           # a new request may be spoken
+    s = current()
+    s.raw = text
+    s.fresh()                               # a new request may be spoken
     persona.refresh()                       # name / personality / voice (settings.py)
     use_brain()                             # which model, where (llm.py)
     sorry = "Sorry, I didn't understand that"
@@ -2001,27 +2032,27 @@ def _handle(text, dry=False, follow=False):
         print("   model -> %s %r" % (calls, reply), flush=True)
         return calls, reply
 
-    if not dry and PENDING and ended(text) and (
-            ended(text)[0] == "hush" or PENDING.get("kind") != "text"):
+    if not dry and s.pending and ended(text) and (
+            ended(text)[0] == "hush" or s.pending.get("kind") != "text"):
         # "Stop it, Delilah" after "Which Jake?" is not a name (it was once
         # looked up as a contact). A draft still takes "no thanks".
-        print("   %r: dropped her %s question" % (text, PENDING.get("kind")), flush=True)
-        PENDING.clear()
-    if not dry and PENDING:
+        print("   %r: dropped her %s question" % (text, s.pending.get("kind")), flush=True)
+        s.pending.clear()
+    if not dry and s.pending:
         settled = answer_pending(text)
         if settled is not None:
             print("%r -> answered her offer: %r" % (text, settled),
                   flush=True)
             if settled:
-                remember(text, "(read your messages)" if PRIVATE_SHOW[0] else settled)
+                remember(text, "(read your messages)" if s.private_show else settled)
                 notify(persona.NAME, settled, say=settled)
-                if TEXT_SENT.is_set() or END_AFTER.is_set():   # that was the job, done
-                    TEXT_SENT.clear()
-                    END_AFTER.clear()
-                    CONVO.clear()
-                    DONE.set()
+                if s.text_sent.is_set() or s.end_after.is_set():   # that was the job, done
+                    s.text_sent.clear()
+                    s.end_after.clear()
+                    s.convo.clear()
+                    s.done.set()
                 else:
-                    FOLLOW_UP.set()
+                    s.follow_up.set()
             return
     if AGENT and not dry and handle_agent(text, follow):
         return
@@ -2057,7 +2088,7 @@ def _handle(text, dry=False, follow=False):
         print("   %s -> answering instead of opening a browser" % calls,
               flush=True)
         try:
-            voice.speak(persona.small_talk("asking"))
+            s.say(persona.small_talk("asking"))
             calls, reply = [], think_hard(text)
         except Sorry:
             pass                            # no answer: the search after all
@@ -2083,14 +2114,14 @@ def _handle(text, dry=False, follow=False):
                           "%s: %s" % ("me" if m["role"] == "user" else
                                       persona.NAME, m["content"])
                           for m in convo()[-4:]))
-            PENDING.update(kind=kind, text=ask, at=time.monotonic())
+            s.pending.update(kind=kind, text=ask, at=time.monotonic())
             offer = persona.small_talk("offer " + kind)
             print("   she offered (%s): %r" % (kind, offer), flush=True)
             remember(text, offer)
             notify(offer, quote, say=offer)
-            FOLLOW_UP.set()
+            s.follow_up.set()
             return
-        HISTORY.append((text, "you answered: " + reply if reply and not unclear
+        s.history.append((text, "you answered: " + reply if reply and not unclear
                         else "not understood"))
         if reply and not unclear:
             remember(text, reply)
@@ -2098,14 +2129,14 @@ def _handle(text, dry=False, follow=False):
         notify(reply or sorry, quote, say=reply or None)
         # Twice in a row she couldn't make sense of what she heard: that is
         # the room talking, not the user talking to her. She lets go.
-        CONFUSED[0] = CONFUSED[0] + 1 if (unclear or not reply) else 0
-        if CONFUSED[0] >= 2:
-            CONFUSED[0] = 0
-            CONVO.clear()
-            DONE.set()
+        s.confused = s.confused + 1 if (unclear or not reply) else 0
+        if s.confused >= 2:
+            s.confused = 0
+            s.convo.clear()
+            s.done.set()
             return
         if reply:
-            FOLLOW_UP.set()                 # a conversation: keep listening
+            s.follow_up.set()                 # a conversation: keep listening
         else:
             stay()                          # "say it again", no name needed
         return
@@ -2126,7 +2157,7 @@ def _handle(text, dry=False, follow=False):
     # talk or some other command the model guesses at)
     said = perform(calls, retry if how == "rule" and len(calls) == 1
                    and calls[0][0] != "text_person" else None)
-    HISTORY.append((text, "you ran " + "; ".join(
+    s.history.append((text, "you ran " + "; ".join(
         "%s(%s)" % (n, ", ".join("%s=%s" % kv for kv in a.items()))
         for n, a in calls)))
     if len(said) == 1 and isinstance(said[0], tuple):
@@ -2139,18 +2170,18 @@ def _handle(text, dry=False, follow=False):
                say=". ".join(t.rstrip(".") for t in spoken) + ".")
     last = said[-1] if said else ""
     last = last[2] if isinstance(last, tuple) else last
-    CONFUSED[0] = 0
+    s.confused = 0
     if calls and calls[0] in (("chat", {"kind": "bye"}),
                               ("chat", {"kind": "thanks"})):
-        CONVO.clear()                       # conversation over
-        DEEP_UNTIL[0] = 0.0
-        DONE.set()
+        s.convo.clear()                       # conversation over
+        s.deep_until = 0.0
+        s.done.set()
         return
     if calls and calls[0][0] == "chat":
         remember(text, last)                # small talk is conversation too
         if calls[0][1].get("kind") in ("hello", "how are you", "who are you",
                                        "talk"):
-            FOLLOW_UP.set()                 # you said hi: she stays with you
+            s.follow_up.set()                 # you said hi: she stays with you
     elif said:
         # what she said out loud, in plain words and kept short: the model
         # copies the shape of earlier turns, so no brackets or long lists
@@ -2161,7 +2192,7 @@ def _handle(text, dry=False, follow=False):
     if any(name in ENDS_TALK for name, _ in calls):
         return                              # nothing to add after these
     if last.rstrip().endswith("?") or follow:
-        FOLLOW_UP.set()                     # she asked back / still talking
+        s.follow_up.set()                     # she asked back / still talking
     else:
         stay()                              # done; anything else?
 
@@ -2187,6 +2218,116 @@ def fix_words(text):
         except (ValueError, TypeError, re.error) as e:
             print("word_fixes: skipped %r (%s)" % (pair, e), flush=True)
     return text
+
+
+# --- the old global names ---------------------------------------------------
+# The conversation used to be module globals here (commands.PENDING, CONVO,
+# FOLLOW_UP, ...). It is the Session's now (current().pending ...). The old
+# names still work, and follow the session in use: commands.PENDING (and a
+# plugin's "from commands import PENDING") is the current session's pending
+# offer, at the moment it is used. One-element lists (DEEP_UNTIL[0]) and
+# plain values (RAW, STREAM, _convo_at) map onto the session's attributes;
+# assigning them (commands.STREAM = True) sets the current session's.
+
+class _Live:
+    """An old name for a container of the current session (a dict, deque,
+    Event or Queue): every use goes to current().<attr>."""
+    __slots__ = ("_attr",)
+
+    def __init__(self, attr):
+        object.__setattr__(self, "_attr", attr)
+
+    def _get(self):
+        return getattr(current(), self._attr)
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
+
+    def __len__(self):
+        return len(self._get())
+
+    def __bool__(self):
+        return bool(self._get())
+
+    def __iter__(self):
+        return iter(self._get())
+
+    def __contains__(self, item):
+        return item in self._get()
+
+    def __getitem__(self, key):
+        return self._get()[key]
+
+    def __setitem__(self, key, value):
+        self._get()[key] = value
+
+    def __delitem__(self, key):
+        del self._get()[key]
+
+    def __eq__(self, other):
+        return self._get() == other
+
+    def __repr__(self):
+        return "<%s of %r: %r>" % (self._attr, current(), self._get())
+
+
+class _Slot:
+    """An old one-element list (DEEP_UNTIL[0]) for a session attribute."""
+    __slots__ = ("_attr",)
+
+    def __init__(self, attr):
+        self._attr = attr
+
+    def __getitem__(self, i):
+        if i not in (0, -1):
+            raise IndexError(i)
+        return getattr(current(), self._attr)
+
+    def __setitem__(self, i, value):
+        if i not in (0, -1):
+            raise IndexError(i)
+        setattr(current(), self._attr, value)
+
+    def __len__(self):
+        return 1
+
+    def __iter__(self):
+        return iter([self[0]])
+
+    def __repr__(self):
+        return repr([self[0]])
+
+
+_LIVE = {"CONVO": "convo", "HISTORY": "history", "PENDING": "pending",
+         "FOLLOW_UP": "follow_up", "FOLLOW_SOFT": "follow_soft",
+         "CLAUDE_ONLY": "claude_only", "DONE": "done", "END_AFTER": "end_after",
+         "TEXT_SENT": "text_sent", "ENROLL": "enroll", "DICTATION": "dictation"}
+_SLOTS = {"PRIVATE_SHOW": "private_show", "SAID": "said", "DEEP_UNTIL": "deep_until",
+          "CONFUSED": "confused", "ENROLL_OTHER": "enroll_other"}
+_VALUES = {"RAW": "raw", "STREAM": "stream", "_convo_at": "convo_at"}
+_OLD = {**{k: _Live(v) for k, v in _LIVE.items()}, **{k: _Slot(v) for k, v in _SLOTS.items()}}
+
+
+def __getattr__(name):
+    if name in _OLD:
+        return _OLD[name]
+    if name in _VALUES:
+        return getattr(current(), _VALUES[name])
+    raise AttributeError("module 'commands' has no attribute %r" % name)
+
+
+class _Module(type(sys)):
+    def __setattr__(self, name, value):
+        if name in _VALUES:                 # commands.RAW = "" / commands.STREAM = True
+            setattr(current(), _VALUES[name], value)
+        elif name in _OLD:
+            raise AttributeError("commands.%s is the session's now: change it in place, "
+                                 "or set current().%s" % (name, {**_LIVE, **_SLOTS}[name]))
+        else:
+            super().__setattr__(name, value)
+
+
+sys.modules[__name__].__class__ = _Module
 
 
 # --- the actions, by topic -------------------------------------------------

@@ -14,13 +14,16 @@ Who may use it:
     app's "Open settings" button.
 Everything else gets 401 and a short page saying how to pair.
 
-Talking: what a phone says is read by her ears here, then handled by a
-chat.py worker of that device's own (one process per device, started on the
-first request and stopped after IDLE_STOP of silence). chat.py runs
-commands.handle() with speech and pop-ups switched off, so nothing is said
-on the PC and the phone's thread of talk is not the PC's. Her answer is
-voiced here (voice.chunks, the Kokoro model this process already has) and
-sent back as a WAV.
+Talking: what a phone says is read by her ears here, then handled in a
+conversation of that device's own, in this process (Chats: a text session,
+session.py, per device; chat.take() runs commands.handle() in it). What
+she would say comes back as lines (and phone instructions) in the reply:
+nothing is said or shown on the PC, and the phone's thread of talk, and any
+yes/no she is waiting on, is not the PC's. A device's session is dropped
+after IDLE_STOP of silence. Her answer is voiced here (voice.chunks, the
+Kokoro model this process already has) and sent back as a WAV.
+("web": {"chat_workers": true} goes back to the old way, one chat.py
+process per device: Workers.)
 
 The CLI (`delilah pair`, `delilah devices`, `delilah web`) talks to the
 running service over a unix socket only this user can open; pending pairing
@@ -73,7 +76,7 @@ RATE_GET = 120                       # GETs a minute per device (the page polls 
 RATE_STRANGER = 20                   # unauthorised requests a minute per address
 RATE_PAIR = 10                       # pairing attempts a minute per address
 MAX_CONN = 32                        # connections handled at once
-IDLE_STOP = 20 * 60                  # a device's chat worker stops after this much quiet
+IDLE_STOP = 20 * 60                  # a device's conversation is dropped after this much quiet
 ANSWER_WAIT = 150                    # seconds a looked-up answer may take
 TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
 VIRTUAL = ("docker", "br-", "veth", "virbr", "lxc", "lxd", "podman", "cni", "vboxnet", "vmnet")
@@ -467,7 +470,70 @@ class Rate:
             return True
 
 
-# ---- one chat.py worker per device ----
+# ---- one conversation per device, in this process ----
+
+class Chats:
+    """A text session per device key (session.text via chat.new_session).
+    ask() answers one request in it, in a thread of its own so a stuck
+    answer can be given up on: that session is dropped (the next request
+    starts a fresh one, as a restarted chat.py worker did) and the old one
+    finishes by itself."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.all = {}                       # key -> session
+        threading.Thread(target=self._reap, daemon=True).start()
+
+    def get(self, key):
+        import chat
+        with self.lock:
+            s = self.all.get(key)
+            if s is None:
+                s = self.all[key] = chat.new_session("web:" + key)
+                s.used, s.busy = time.monotonic(), 0
+            return s
+
+    def ask(self, key, req):
+        import chat
+        s = self.get(key)
+        s.used = time.monotonic()
+        got = []
+
+        def run():
+            s.busy += 1
+            try:
+                got.append(chat.ask(s, req))
+            except Exception as e:          # a bug shouldn't end in silence
+                log("chat failed: %r" % e)
+                got.append({"error": "Something went wrong on the PC."})
+            finally:
+                s.busy -= 1
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(ANSWER_WAIT)
+        s.used = time.monotonic()
+        if not got:
+            log("an answer for %s took too long: its conversation was dropped" % key)
+            with self.lock:
+                if self.all.get(key) is s:
+                    del self.all[key]
+            return {"error": "That took too long; she was restarted. Try again."}
+        return got[0]
+
+    def drop(self, key):
+        with self.lock:
+            self.all.pop(key, None)
+
+    def _reap(self):
+        while True:
+            time.sleep(60)
+            with self.lock:
+                for k in [k for k, s in self.all.items()
+                          if time.monotonic() - s.used > IDLE_STOP and not s.busy]:
+                    del self.all[k]
+
+
+# ---- the old way: one chat.py worker process per device ("chat_workers") ----
 
 class Worker:
     def __init__(self, key):
@@ -524,6 +590,9 @@ class Workers:
         self.lock = threading.Lock()
         self.all = {}
         threading.Thread(target=self._reap, daemon=True).start()
+
+    def ask(self, key, req):
+        return self.get(key).ask(req)
 
     def get(self, key):
         with self.lock:
@@ -931,7 +1000,7 @@ class Handler(BaseHTTPRequestHandler):
         req = {"text": text}
         if self.phone_header():
             req["device"] = "phone"
-        out = self.server.app.workers.get(key).ask(req)
+        out = self.server.app.workers.ask(key, req)
         res = {"lines": out.get("lines") or []}
         if out.get("phone"):
             res["phone"] = out["phone"]
@@ -1053,7 +1122,9 @@ class App:
         self.pairing = Pairing()
         self.once = OneTime()
         self.rate = Rate()
-        self.workers = Workers()
+        # the phones' conversations: in this process (Chats), or the old
+        # chat.py processes if settings "web": {"chat_workers": true}
+        self.workers = Workers() if conf_web().get("chat_workers") else Chats()
         self.hearing = threading.Lock()
         self.slots = threading.BoundedSemaphore(MAX_CONN)
         self.servers = {}                           # address -> Server

@@ -12,8 +12,7 @@ import commands
 import claudecode
 import llm
 import persona
-import voice
-from commands import action, CL, CLAUDE_ASKED, clean, DICTATION, PENDING, Sorry
+from commands import action, CL, CLAUDE_ASKED, clean, current, Sorry
 
 
 def summarize(text):
@@ -75,10 +74,10 @@ def tell_claude(message=""):
     # The model once took "Ask Sam what she's doing" for a message to
     # Claude and typed it into the terminal. Without Claude (or the
     # terminal) being named in what was said, this is not that.
-    if not re.search(r"\b(?:%s|terminal|coding|code)" % CL, clean(commands.RAW)) and not PENDING:
+    if not re.search(r"\b(?:%s|terminal|coding|code)" % CL, clean(current().raw)) and not current().pending:
         raise Sorry("I'm not sure who that's for. Say “text” and a name, or “tell Claude”.")
     # use the words as heard (capitals, punctuation), not the cleaned copy
-    raw = re.search(r"\b" + CL + r"\b(?:'s)?(?: code)?[,:.]?\s*(.*)$", commands.RAW,
+    raw = re.search(r"\b" + CL + r"\b(?:'s)?(?: code)?[,:.]?\s*(.*)$", current().raw,
                     re.I | re.S)
     if raw and clean(raw[1]):
         message = raw[1].strip()
@@ -106,6 +105,6 @@ def tell_claude(message=""):
         claudecode.claude_window()          # fail now, not after dictating
     except claudecode.NoClaude as e:
         raise Sorry(str(e))
-    voice.speak(persona.say("Listening for Claude"))
-    DICTATION.put(_send_to_claude)
+    current().say(persona.say("Listening for Claude"))
+    current().dictation.put(_send_to_claude)
     return None
