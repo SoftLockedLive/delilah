@@ -363,8 +363,9 @@ delilah voice [forget|me|everyone]
 delilah skills [show NAME|rm NAME]
 delilah history [DAYS|forget]
 delilah speed [N]            the last N requests timed (goal: under 1.5 s)
-delilah record-tests         say 22 everyday phrases once (she pauses meanwhile)
+delilah record-tests         say 22 everyday phrases + 10 wake-word clips once (she pauses meanwhile)
 delilah replay               run them through her ears and rules: what changed
+delilah replay --tune-wake   try wake-word settings on your own voice, suggest the best
 ```
 
 `chat.py` is the same assistant by keyboard (JSON lines on stdin/stdout),
@@ -374,7 +375,10 @@ delilah replay               run them through her ears and rules: what changed
 
 - `delilah record-tests`, then `delilah replay` after every change: your
   own recordings through Whisper and the rules, nothing done, no brain asked.
-  Recordings stay in `~/.local/share/delilah/replay/`.
+  It also checks the wake word: 6 ways of saying "hey Delilah" must wake her,
+  4 sound-alikes must not. `delilah replay --tune-wake` tries 30 spotter
+  settings (BOOST / THRESHOLD in wake.py) on those recordings and suggests
+  the best for your voice. Recordings stay in `~/.local/share/delilah/replay/`.
 - `.venv/bin/python tests/agenteval.py agent [BRAIN]`: ~30 phrases, scored by
   which actions the brain calls (results faked, nothing done). Phrases for
   actions you haven't set up are skipped.
