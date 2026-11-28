@@ -39,6 +39,13 @@ DEFAULTS below.
      "planner": {"provider": ""} calendar / school / email provider (providers/);
                                  "" = off
      "sounds": {"cue": PATH}     the "I'm listening" blip
+     "web": {...}                her own HTTPS server, for the phone app and
+                                 the settings page (webserver.py,
+                                 docs/SERVER-API.md): {"port": 8379,
+                                 "listen": ["127.0.0.1", "100.101.102.103"],
+                                 "lan": false}. listen = addresses to serve
+                                 on (127.0.0.1 always); lan = also every
+                                 home-network address this PC has
     }
 
 "heads_up" (proactive.py):
@@ -116,6 +123,7 @@ DEFAULTS = {
     "minecraft_servers": [],
     "planner": {"provider": ""},
     "sounds": {"cue": "/usr/share/sounds/freedesktop/stereo/message.oga"},
+    "web": {"port": 8379, "listen": ["127.0.0.1"], "lan": False},
 }
 
 HEADS_UP = {"calendar": True, "downloads": True, "claude": "every",

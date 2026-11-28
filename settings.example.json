@@ -41,6 +41,7 @@
  "texts": {"replace": [["\\bk\\b", "okay"]]},
  "sounds": {"cue": "/usr/share/sounds/freedesktop/stereo/message.oga"},
  "hud": {"on": true, "monitor": "", "margin": 210, "notifications": false, "face": "name", "colors": ""},
+ "web": {"port": 8379, "listen": ["127.0.0.1", "100.101.102.103"], "lan": false},
  "history": true,
  "history_days": 30,
  "heads_up": {

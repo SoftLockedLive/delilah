@@ -18,6 +18,10 @@ are settings (settings.py, ~/.config/delilah/settings.json).
     delilah voice [forget|me|everyone]   the voice print
     delilah skills [show NAME|rm NAME]   her step-by-step recipes (skills.py)
     delilah history [DAYS|forget]        what was said lately (history.py)
+    delilah pair [--send] [--device NAME] pair a phone (webserver.py)
+    delilah devices [forget ID]          the paired phones
+    delilah web              the web server: addresses, fingerprint, running?
+    delilah web serve        only the web server, without the microphone (testing)
 
 How it works:
   1. parec streams the mic as 10 ms frames. Two things can wake her:
@@ -341,7 +345,8 @@ EARS_MAX = RATE * 2 * 30             # 30 s of 16-bit audio at most
 
 
 def serve_ears(ears):
-    """Her ears for other programs (a phone page's hold-to-talk, say): a
+    """Her ears for other local programs (a push-to-talk tool, say; the
+    phone app goes through webserver.py, which shares Ears directly): a
     unix socket only this user can open (mode 600, in XDG_RUNTIME_DIR). The
     client sends 16 kHz mono 16-bit audio and closes its side; it gets back
     what was heard, as UTF-8 text. Only the loaded Whisper model is shared,
@@ -657,6 +662,8 @@ def run():
     ears = Ears()
     serve_ears(ears)
     voice.load()
+    import webserver
+    webserver.start(ears)           # the phone app + the settings page (HTTPS)
     commands.STREAM = True          # model replies are spoken as they come
     proactive.start()               # heads-ups: calendar, downloads, Claude
     persona.refresh()
@@ -1180,9 +1187,32 @@ def check():
         want = b.get("model", "")
         line(want in have or want + ":latest" in have, "model %s pulled" % want,
              "ollama pull %s" % want)
+    print("web server (docs/SERVER-API.md):")
+    import webserver
+    line(bool(shutil.which("openssl")), "openssl", "makes the server's certificate", must=False)
+    ok, what = webserver.check_line()
+    line(ok, what, "it starts with the service (delilah run)", must=False)
     print("voice print: %s" % ("learned" if speaker.enrolled() is not None else
                                 'not yet: say "hey %s, learn my voice"' % settings.name()))
     return 1 if bad else 0
+
+
+def serve_web_only():
+    """`delilah web serve`: the web server with her ears and voice loaded but
+    no microphone, no wake word, no heads-ups. For trying the phone app or
+    the settings page without the voice loop (another copy may hold the mic)."""
+    import webserver
+    print("loading Whisper...", flush=True)
+    ears = Ears()
+    voice.load()
+    persona.refresh()
+    webserver.start(ears)
+    print("web server only (no microphone); Ctrl+C to stop", flush=True)
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
 
 
 def main():
@@ -1239,6 +1269,17 @@ def main():
         os.kill(int(open(PIDFILE).read()), signal.SIGUSR2)
     elif mode == "check":
         sys.exit(check())
+    elif mode == "pair":
+        import webserver
+        sys.exit(webserver.cli_pair(sys.argv[2:]))
+    elif mode == "devices":
+        import webserver
+        sys.exit(webserver.cli_devices(sys.argv[2:]))
+    elif mode == "web" and sys.argv[2:3] == ["serve"]:
+        serve_web_only()
+    elif mode == "web":
+        import webserver
+        sys.exit(webserver.cli_web(sys.argv[2:]))
     else:
         sys.exit(__doc__)
 

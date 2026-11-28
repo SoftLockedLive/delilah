@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Delilah by keyboard: the same commands and conversation, typed, no voice.
 
-Another program (a phone page, a launcher, a chat window) starts this and
-keeps it running. One JSON object per line each way:
+Another program (the web server, webserver.py, starts one per paired phone;
+a launcher, a chat window) starts this and keeps it running. One JSON object per line each way:
 
     in:   {"text": "open steam on the right monitor"}
     out:  {"lines": [{"text": "Steam, coming up.", "detail": ""}]}
+
+    in:   {"text": "skip this song", "device": "phone"}
+    out:  {"lines": [{"text": "Next song.", "detail": ""}],
+           "phone": [{"action": "media", "do": "next"}]}
+          (said into a phone: when every command is music or volume, it is
+          the phone's to do, and nothing runs on the PC)
 
 Everything goes through commands.handle(), exactly as if it had been heard,
 so the rules, the local model, her memory and her offers all work the same.
@@ -122,13 +128,41 @@ def typed_live(text):
         add("Hm, I didn't get an answer back. Try again?")
 
 
-def take(text, who=None):
+# Said into the phone app (device "phone"): music and volume are the
+# PHONE's, not the PC's. Those commands are not run here; they go back to
+# the phone as instructions it carries out itself ("skip this song" with the
+# phone in a pocket).
+PHONE_SIDE = {"media", "volume"}
+PHONE = []                      # instructions for the phone from the last request
+PHONE_SAYS = {"play": "Playing.", "pause": "Paused.", "next": "Next song.", "previous": "Going back.",
+              "up": "Louder.", "down": "Quieter.", "mute": "Muted.", "unmute": "Sound's back."}
+
+
+def for_phone(text):
+    """[{"action": "media", "do": "next"}, ...] when every command in text is
+    a phone-side one, else None (it is the PC's to handle)."""
+    found = commands.match(text) or []
+    if not found or any(name not in PHONE_SIDE for name, _ in found):
+        return None
+    return [{"action": name, **{k: str(v) for k, v in args.items()}} for name, args in found]
+
+
+def take(text, who=None, device=None):
     """who: ignored (kept for older clients; the brain in settings decides
-    how she answers)."""
+    how she answers). device "phone": music and volume commands go back to
+    the phone instead of being run on the PC."""
     text = text.strip()
     if not text:
         return
     persona.refresh()
+    if device == "phone":
+        cmds = for_phone(text)
+        if cmds:
+            PHONE.extend(cmds)
+            for c in cmds:
+                key = c.get("do") or c.get("change", "")
+                add(PHONE_SAYS.get(key) or ("Volume %s%%." % key if key.isdigit() else "Done."))
+            return
     if realtime.usable():
         try:
             typed_live(text)
@@ -185,16 +219,18 @@ def main():
             req = json.loads(raw)
             text = str(req.get("text", ""))[:2000]
             who = req.get("who")
+            device = req.get("device")
         except (ValueError, AttributeError):
             continue
         if req.get("tts"):                  # {"tts": true, "text": ...}: her voice as a WAV
             OUT.write(json.dumps({"wav": tts(text)}) + "\n")
             OUT.flush()
             continue
-        take(text, who)
+        take(text, who, device)
         with LOCK:
             lines, LINES[:] = list(LINES), []
-        OUT.write(json.dumps({"lines": lines}) + "\n")
+        phone, PHONE[:] = list(PHONE), []
+        OUT.write(json.dumps({"lines": lines, **({"phone": phone} if phone else {})}) + "\n")
         OUT.flush()
 
 

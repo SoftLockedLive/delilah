@@ -10,6 +10,8 @@ WorkingDirectory=@DELILAH_HOME@
 Restart=on-failure
 RestartSec=5
 Nice=5
+# Her web server (the phone app + the settings page, webserver.py) runs in
+# this same process: "web" in settings.json says where it listens.
 # The Whisper models are downloaded on the first run (scripts/install.sh
 # does it). After that, uncomment this so nothing phones home to check them:
 #Environment=HF_HUB_OFFLINE=1

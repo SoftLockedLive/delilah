@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#080b0f">
+<meta name="referrer" content="no-referrer">
+<title>Delilah</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23080b0f%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%229%22 fill=%22none%22 stroke=%22%2300ffff%22 stroke-width=%223%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main id="app">
+
+  <!-- Top: her, live, and the chat -->
+  <section id="her" class="glass">
+    <div id="hero">
+      <canvas id="core" width="240" height="240" aria-hidden="true"></canvas>
+      <div id="who">
+        <h1 id="name">…</h1>
+        <p id="doing">connecting</p>
+      </div>
+      <button id="stop" class="ghost" title="Stop her talking and listening" hidden>Stop</button>
+    </div>
+    <div id="brainbar" role="radiogroup" aria-label="Brain"></div>
+    <label class="switch" id="privatebox">
+      <input type="checkbox" id="private"><span class="track"></span>
+      <span>Private mode <small>nothing leaves this PC</small></span>
+    </label>
+
+    <div id="chat">
+      <ol id="talk" aria-live="polite"></ol>
+      <div id="ideas"></div>
+      <form id="say">
+        <input id="sayin" type="text" autocomplete="off" placeholder="Type to her" aria-label="Type to her">
+        <button type="button" id="saymic" aria-label="Hold to talk" title="Hold to talk"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></svg></button>
+        <button type="submit" id="saygo" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M3 20.5v-6l8-2.5-8-2.5v-6l19 8.5z"/></svg></button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Below: everything you can change -->
+  <section id="panel" class="glass">
+    <nav id="tabs" role="tablist">
+      <button role="tab" data-tab="talk" class="phone-only">Talk</button>
+      <button role="tab" data-tab="self">Her</button>
+      <button role="tab" data-tab="heads">Alerts</button>
+      <button role="tab" data-tab="brains">Brains</button>
+      <button role="tab" data-tab="skills">Skills</button>
+      <button role="tab" data-tab="you">You</button>
+      <button role="tab" data-tab="history">History</button>
+      <button role="tab" data-tab="phones">Phones</button>
+    </nav>
+
+    <div class="tab" id="tab-self">
+      <h2>Name</h2>
+      <form id="renameform" class="row">
+        <input id="rename" type="text" maxlength="20" autocomplete="off" aria-label="Her name">
+        <button type="submit">Rename</button>
+      </form>
+      <p class="hint">She restarts, then listens for “hey <span class="nm"></span>”. Say it a few times and she'll tell you how many she caught.</p>
+
+      <h2>Personality</h2>
+      <div id="personalities" class="choices"></div>
+
+      <h2>Voice</h2>
+      <div class="row">
+        <select id="voice" aria-label="Voice"></select>
+        <button id="hear" class="ghost">Hear it</button>
+      </div>
+      <div class="row" id="livevoicerow">
+        <label for="livevoice" class="inline">Live brain's voice</label>
+        <select id="livevoice"></select>
+      </div>
+
+      <h2>On screen</h2>
+      <label class="switch"><input type="checkbox" id="hudon"><span class="track"></span><span>Show her at the bottom of the screen while she's busy</span></label>
+      <div class="row seg wrap" id="hudmon" role="radiogroup" aria-label="Which screen"></div>
+      <div class="row seg wrap" id="hudface" role="radiogroup" aria-label="How her face is drawn"></div>
+      <label class="switch"><input type="checkbox" id="hudnote"><span class="track"></span><span>Also show her lines as notifications</span></label>
+      <p class="hint" id="svc"></p>
+    </div>
+
+    <div class="tab" id="tab-heads">
+      <p class="hint">What she tells you without being asked. Nothing while the screens are off; a Claude heads-up waits until they're back on.</p>
+
+      <h2>Mode</h2>
+      <div class="row seg" id="hmode" role="radiogroup" aria-label="Mode">
+        <button data-v="normal">Normal</button><button data-v="gaming">Gaming</button><button data-v="focus">Focus</button><button data-v="quiet">Quiet</button>
+      </div>
+      <p class="hint" id="hmodehint"></p>
+      <label class="switch"><input type="checkbox" id="hauto"><span class="track"></span><span>Gaming mode by itself while a game runs</span></label>
+      <label class="switch"><input type="checkbox" id="hnudge"><span class="track"></span><span>After 90 minutes of gaming in the evening, remind me what's due tonight</span></label>
+
+      <h2>Claude Code</h2>
+      <div class="row seg" id="hclaude" role="radiogroup" aria-label="Tell me Claude is done">
+        <button data-v="every">Every time</button><button data-v="long">Long jobs only</button><button data-v="off">Never</button>
+      </div>
+      <div class="row seg" id="hclauderead" role="radiogroup" aria-label="What she says">
+        <button data-v="notice">“Claude's done”</button><button data-v="summary">Plus a short summary</button>
+      </div>
+      <label class="switch"><input type="checkbox" id="hwaiting"><span class="track"></span><span>Tell me when Claude needs my OK</span></label>
+      <p class="hint">Anything you asked Claude through her is always told.</p>
+
+      <h2>Notifications out loud</h2>
+      <div class="row seg" id="hnotes" role="radiogroup" aria-label="Read notifications">
+        <button data-v="some">Apps I pick</button><button data-v="all">All apps</button><button data-v="off">None</button>
+      </div>
+      <ul id="happs" class="list"></ul>
+      <p class="hint" id="happshint">An app shows up here once it has sent a notification.</p>
+
+      <h2>Other</h2>
+      <label class="switch"><input type="checkbox" id="hcal"><span class="track"></span><span>Calendar events, 10 minutes before</span></label>
+      <label class="switch"><input type="checkbox" id="hdown"><span class="track"></span><span>Finished downloads</span></label>
+    </div>
+
+    <div class="tab" id="tab-brains">
+      <p class="hint">The brain is the AI she thinks with. If one stops answering she drops to local and says so.</p>
+      <ul id="brains" class="list"></ul>
+      <h2>Add a brain</h2>
+      <div class="row wrap" id="presets"></div>
+      <form id="brainform" class="stack" hidden>
+        <div class="row"><label class="inline" for="bname">Name</label><input id="bname" required maxlength="30" placeholder="gemini"></div>
+        <div class="row"><label class="inline" for="bkind">Speaks</label>
+          <select id="bkind"><option value="openai">OpenAI format (most services)</option><option value="ollama">Ollama</option></select></div>
+        <div class="row"><label class="inline" for="burl">Address</label><input id="burl" required placeholder="https://…/v1"></div>
+        <div class="row"><label class="inline" for="bmodel">Model</label><input id="bmodel" required placeholder="model name"></div>
+        <div class="row"><label class="inline" for="bkey">API key</label><input id="bkey" type="password" autocomplete="off" placeholder="leave empty to keep the saved one"></div>
+        <label class="switch"><input type="checkbox" id="bagent" checked><span class="track"></span><span>Big model: let it use her tools on its own</span></label>
+        <div class="row"><button type="submit">Save brain</button><button type="button" class="ghost" id="bcancel">Cancel</button></div>
+      </form>
+    </div>
+
+    <div class="tab" id="tab-skills">
+      <p class="hint">Recipes she follows with her own tools. Or say “learn a new skill: when I say movie time, turn the lights off and open the media player.”</p>
+      <ul id="skills" class="list"></ul>
+      <button id="newskill" class="ghost">New skill</button>
+      <form id="skillform" class="stack" hidden>
+        <input type="hidden" id="sold">
+        <div class="row"><label class="inline" for="sname">Name</label><input id="sname" required maxlength="40" placeholder="movie-time"></div>
+        <label for="sdesc">When to use it</label>
+        <textarea id="sdesc" rows="2" required placeholder="When they say movie time or let's watch something."></textarea>
+        <label for="ssteps">Steps</label>
+        <textarea id="ssteps" rows="6" required placeholder="1. Turn the lights off.&#10;2. Open the media player on the main screen."></textarea>
+        <div class="row"><button type="submit">Save skill</button><button type="button" class="ghost" id="scancel">Cancel</button>
+          <button type="button" class="danger" id="sdelete">Delete</button></div>
+      </form>
+    </div>
+
+    <div class="tab" id="tab-you">
+      <h2>What she knows about you</h2>
+      <p class="hint">She reads this before every reply. Lines starting with # are skipped.</p>
+      <textarea id="about" rows="9" spellcheck="true"></textarea>
+      <div class="row"><button id="saveabout">Save</button></div>
+      <h2>Things she remembers</h2>
+      <p class="hint">“Remember that…” adds here, and so does anything worth keeping from a conversation. A lock means it stays off cloud brains.</p>
+      <ul id="notes" class="list"></ul>
+    </div>
+
+    <div class="tab" id="tab-history">
+      <form id="searchform" class="row">
+        <input id="q" type="search" placeholder="Search what you talked about" aria-label="Search">
+        <select id="when" aria-label="When"><option value="">last week</option><option>today</option><option>yesterday</option><option value="this month">this month</option></select>
+        <button type="submit">Search</button>
+      </form>
+      <pre id="results" hidden></pre>
+      <h2>Lately</h2>
+      <ol id="recent" class="convo"></ol>
+      <label class="switch"><input type="checkbox" id="histon"><span class="track"></span><span>Keep history (<span id="histdays"></span> days, this PC only)</span></label>
+      <div class="row"><button class="danger" id="forgetall">Delete all history</button></div>
+    </div>
+    <div class="tab" id="tab-phones">
+      <p class="hint">Phones that can talk to her and open this page. Forget one and it has to pair again.</p>
+      <ul id="phones" class="list"></ul>
+
+      <h2>Pair a phone</h2>
+      <p class="hint">In the Delilah app: Settings &gt; Pair with your PC, then type the address and code, or open the link on the phone.</p>
+      <button id="pairbtn">Pair a phone</button>
+      <p class="hint" id="pairremote" hidden>Start pairing on the PC itself: open this page there, or run <code>delilah pair</code>.</p>
+      <div id="pairbox" class="stack" hidden>
+        <dl class="pair">
+          <dt>Address</dt><dd id="paddr"></dd>
+          <dt>Code</dt><dd id="pcode" class="code"></dd>
+          <dt>Check</dt><dd id="pfp"></dd>
+        </dl>
+        <p class="hint" id="pleft"></p>
+        <p class="hint" id="pwarn" hidden>She only listens on 127.0.0.1, which a phone can't reach. Add this PC's Tailscale or home-network address to <code>"web": {"listen": [...]}</code> in settings.json, or run <code>delilah pair</code> in a terminal: it offers them.</p>
+        <label for="plink">Or open this link on the phone</label>
+        <div class="row"><input id="plink" type="text" readonly aria-label="Pairing link"><button type="button" class="ghost" id="pcopy">Copy</button></div>
+      </div>
+
+      <h2>This PC</h2>
+      <ul id="webinfo" class="list"></ul>
+    </div>
+  </section>
+</main>
+<div id="toast" role="status" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -30,6 +30,9 @@ setting), say what you want, and the PC does it and answers out loud.
 - **She only listens to you**: a voice print of your voice (learned in two
   minutes) keeps the TV, friends on a call and other people from waking her.
 - **A HUD** with her face drawn as text, and a Waybar chip (both optional).
+- **Her own settings page and phone app server**: HTTPS from the running
+  service, for a browser on this PC or a phone you paired with a code. No
+  domain, no cloud: the phone pins this PC's certificate.
 - **Timing and replay tests**, so you can tell whether a change made her
   slower or worse at hearing you.
 
@@ -70,7 +73,9 @@ Good to have (each one turns on more of her):
 | `grim` | screenshots, "what's on my screen" |
 | `wl-copy` (wl-clipboard) + `/dev/uinput` access | "type ..." into a window |
 | `fd` | "find my file called ..." |
-| `kdeconnect-cli` (KDE Connect) | texting from your phone |
+| `kdeconnect-cli` (KDE Connect) | texting from your phone; `delilah pair --send` |
+| `openssl` | the certificate of her settings page and phone server |
+| [Tailscale](https://tailscale.com) | talking to her from the phone away from home |
 | `claude` ([Claude Code](https://claude.com/claude-code)) | hard questions, coding tasks, "Claude's done" heads-ups |
 | GTK 3, gtk-layer-shell, PyGObject, pycairo (system packages) | the HUD |
 | Waybar + fuzzel | the status chip |
@@ -267,6 +272,33 @@ display; `"hud": {"face": "core"}` picks the plain circle.
 two Waybar modules (status chip with brain picker and private-mode toggle,
 and a stop button).
 
+## The settings page and the phone app
+
+The service serves her settings page and the phone app's API over HTTPS
+(`webserver.py`, spec in [docs/SERVER-API.md](docs/SERVER-API.md)):
+
+- **On this PC**: `delilah web` prints the address, by default
+  `https://127.0.0.1:8379`. The certificate is her own (self-signed), so the
+  browser asks once whether to trust it. Name, personality, voice, brains,
+  heads-ups, skills, what she knows about you, history, phones; a chat box
+  and a hold-to-talk button.
+- **From a phone** (the Delilah Android app): run `delilah pair`. If she
+  only listens on 127.0.0.1 it offers this PC's Tailscale and home-network
+  addresses and adds the one you pick to `"web": {"listen": [...]}`. Then it
+  prints an address, a 6-digit code (5 minutes, one use, 5 wrong tries) and
+  a `delilah://pair?...` link (`--send` sends that link to the phone with
+  KDE Connect). The app keeps a token and trusts only this PC's
+  certificate. What you say into it is read here and handled like anything
+  said at the PC, but in its own conversation and answered on the phone,
+  not the speakers; music and volume said into the phone control the
+  phone. The app's "Open settings" opens this page on the phone.
+- `delilah devices` lists paired phones, `delilah devices forget ID` (or
+  Forget on the page) cuts one off at once.
+
+Who gets in: a browser on this PC run by your own user, or a paired device.
+Everyone else gets "pair this phone first". Use a Tailscale address rather
+than opening a port on your router.
+
 ## Talking over her (echo cancel)
 
 On headphones you can interrupt her any time. On speakers her own voice is
@@ -362,14 +394,18 @@ delilah live [...]           the realtime brain's model, voice and daily cap
 delilah voice [forget|me|everyone]
 delilah skills [show NAME|rm NAME]
 delilah history [DAYS|forget]
+delilah web                  the settings page / phone server: addresses, fingerprint, running?
+delilah pair [--send] [--device NAME]   pair a phone (a code + a link)
+delilah devices [forget ID]  paired phones
+delilah web serve            only the web server, no microphone (for testing)
 delilah speed [N]            the last N requests timed (goal: under 1.5 s)
 delilah record-tests         say 22 everyday phrases + 10 wake-word clips once (she pauses meanwhile)
 delilah replay               run them through her ears and rules: what changed
 delilah replay --tune-wake   try wake-word settings on your own voice, suggest the best
 ```
 
-`chat.py` is the same assistant by keyboard (JSON lines on stdin/stdout),
-`webapi.py` a backend for a settings page of your own (none is included).
+`chat.py` is the same assistant by keyboard (JSON lines on stdin/stdout);
+the web server runs one per paired phone.
 
 ## Tests
 
@@ -400,11 +436,14 @@ persona.py        her personalities and stock lines; settings.py every setting
 proactive.py      heads-ups; modes.py the modes
 memory.py, history.py, skills.py, texts.py, claudecode.py, timing.py
 hud.py, face.py   the HUD
+webserver.py      HTTPS for the settings page and the phone app; web/ the page;
+                  webapi.py its backend; chat.py one per phone; docs/SERVER-API.md
 systemd/          unit templates; extras/ Waybar, mako, PipeWire, Claude Code snippets
 ```
 
 Your data: `~/.config/delilah/` (settings, keys, voice print, notes,
-`USER.md`, skills) and `~/.local/share/delilah/` (history, timing, replay
+`USER.md`, skills, `web/`: the server's certificate and key and the paired
+phones, tokens stored hashed) and `~/.local/share/delilah/` (history, timing, replay
 recordings).
 
 ## License

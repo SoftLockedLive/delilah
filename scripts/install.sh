@@ -35,7 +35,7 @@ need parec "PulseAudio or PipeWire's pulse layer (pulseaudio-utils / pipewire-pu
 need paplay "same package as parec"
 need pactl "same package as parec"
 need systemctl "a systemd user session"
-for opt in wpctl playerctl notify-send grim wl-copy fd hyprctl makoctl ollama; do
+for opt in wpctl playerctl notify-send grim wl-copy fd hyprctl makoctl ollama openssl; do
   command -v "$opt" >/dev/null || { [[ $opt == fd ]] && command -v fdfind >/dev/null; } \
     || echo "  (optional, not found: $opt; README 'Requirements' says what it is for)"
 done
@@ -110,5 +110,7 @@ Next:
   delilah check                      what is found and what is missing
   ollama pull qwen3.5:9b             the default local brain (or: delilah brain add ...)
   journalctl --user -u delilah -f    watch her listen
+  delilah web                        her settings page (https://127.0.0.1:8379 on this PC)
+  delilah pair                       pair the phone app
 Then say "hey Delilah, learn my voice" (README: First run).
 TXT

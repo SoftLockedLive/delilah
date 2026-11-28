@@ -1,13 +1,13 @@
-"""A backend for a settings page of your own (no page is included).
+"""The settings page's backend: state() is what the page shows (GET
+/api/state), act(request) one change (POST /api/do, the request a dict:
+{"action": "name", "name": "Nova"}, ...; see act()).
 
-A web server you write imports this file and calls state() for something
-like GET /delilah/state.json and act(request) for POST /delilah/do (the
-request is a dict: {"action": "name", "name": "Nova"}, ...; see act()).
-Standard library only, so it can run on the system Python; anything that
-needs the assistant's own environment (a voice sample, a brain test) runs
-the `delilah` command instead. API keys are written to files but never read
-back out to the page. Serve it on 127.0.0.1 only, or behind a login: it can
-change every setting and store API keys.
+webserver.py serves it, with the page itself in web/, to a browser on this
+PC or a paired phone only (docs/SERVER-API.md). Standard library only;
+anything that needs the assistant's own environment (a voice sample, a
+brain test) runs the `delilah` command instead. API keys are written to
+files but never read back out to the page. It can change every setting and
+store API keys: never serve it without that server's checks.
 """
 
 import datetime
@@ -97,6 +97,23 @@ def _apps_seen():
     return out[:20]
 
 
+_monitors = {"at": -99.0, "names": []}
+
+
+def _monitor_names():
+    """Hyprland's monitor names, for the HUD's "which screen" (cached 30 s)."""
+    if time.monotonic() - _monitors["at"] > 30:
+        _monitors["at"] = time.monotonic()
+        try:
+            out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True,
+                                 text=True, timeout=3).stdout
+            _monitors["names"] = [m["name"] for m in json.loads(out or "[]")
+                                  if isinstance(m, dict) and isinstance(m.get("name"), str)]
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+            _monitors["names"] = []
+    return _monitors["names"]
+
+
 def state():
     data = settings.load()
     try:
@@ -114,7 +131,8 @@ def state():
         "personalities": {k: v["brief"].format(name=settings.name()) for k, v in persona.PERSONALITIES.items()},
         "voice": data.get("voice", "af_heart"), "voices": VOICES, "live_voices": LIVE_VOICES,
         "brain": data["brain"], "brains": _brains(data), "presets": PRESETS,
-        "private": bool(data.get("private")), "hud": hud,
+        "private": bool(data.get("private")), "hud": hud, "monitors": _monitor_names(),
+        "faces": FACES,
         "heads_up": settings.heads_up(), "apps_seen": _apps_seen(),
         "mode_now": _read(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"),
                                        "delilah-status.json"), {}).get("mode", "normal"),
