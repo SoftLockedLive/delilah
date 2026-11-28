@@ -5,7 +5,8 @@ what the user has sent them before, have the LOCAL brain write the message
 the way the user texts them, and hand the draft back. commands.py reads it
 out and sends it only after a clear yes. Nothing here sends by itself, and
 the messages never go to a cloud AI: the draft is always written by the
-"local" brain (llm.chat(local=True)), whichever brain is in use.
+"texts" brain (llm.chat(role="texts"): the local one unless settings
+"roles" says otherwise), whichever brain is in use.
 
 The phone side is the KDE Connect app. It must be allowed to share
 Contacts and SMS (KDE Connect on the phone -> this PC -> plugin settings);
@@ -308,7 +309,7 @@ def draft(model, name, what, mine, note=""):
             "options": {"temperature": 0.4, "num_ctx": NUM_CTX, "num_predict": 80},
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": ask}]}
-    out = llm.chat(body, 60, local=True)    # their texts never go to a cloud AI
+    out = llm.chat(body, 60, role="texts")  # their texts never go to a cloud AI
     text = re.sub(r"<think>.*?(?:</think>|$)", "", out["message"].get("content") or "",
                   flags=re.S)
     text = re.sub(r"\s+", " ", text).strip().strip('"“”')

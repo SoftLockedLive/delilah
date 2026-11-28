@@ -262,3 +262,17 @@ one process. Until then the `chat.py` workers stay.
   7. `device_caps()` still checks Hyprland through `on_hyprland()`; the
      other capability checks are settings, not platform, and stay there.
 
+- **Step 3, brain capabilities and roles: done.** `llm.KIND_CAPS`
+  (ollama: tools, stream, json; openai: + vision; realtime: tools, audio,
+  vision; a brain's `"caps"` overrides), `llm.ROLES` / settings `"roles"`
+  with the defaults of decision 3, `llm.role_brain(role)`, and
+  `llm.chat(..., role=...)` / `llm.stream(..., role=...)`. `local=True`
+  became `role="texts"` (the old keyword still works). Summaries of
+  Claude's replies and memory extraction use `role="quick"` (local; the
+  default brain steps in only when the local one fails, never in private
+  mode); `texts` never falls back to a cloud brain. `realtime.live_name()`
+  follows the `voice` role. The settings page shows the roles read-only
+  (Brains tab, "Which brain does what"); `delilah settings` prints them.
+  Not routed by role yet: `vision` has no caller (screen questions go to
+  Claude Code or the live brain itself); `parse_event` (adding a calendar
+  event) still uses the default brain.

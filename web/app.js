@@ -175,6 +175,13 @@ function renderBrains() {
     }
     ul.append(el("li", {}, ...kids));
   }
+  const ROLE = { default: "Talking and doing things", texts: "Writing your texts", quick: "Small jobs: summaries, what to remember",
+                 voice: "Live voice", vision: "Looking at the screen", private: "Everything, in private mode" };
+  const rl = $("#roles"); rl.replaceChildren();
+  for (const r of S.roles || []) {
+    rl.append(el("li", {}, el("div", { className: "main" }, el("b", { textContent: (ROLE[r.role] || r.role) + "  " }),
+                                 el("span", { className: "tag", textContent: r.brain }))));
+  }
   const pr = $("#presets"); pr.replaceChildren();
   const label = { ollama: "Ollama on another PC", openai: "OpenAI", gemini: "Gemini", openrouter: "OpenRouter", anthropic: "Claude (API key)" };
   for (const [k, p] of Object.entries(S.presets)) {

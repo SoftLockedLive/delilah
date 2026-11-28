@@ -72,6 +72,15 @@ def _running(unit):
     return subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode == 0
 
 
+def _roles():
+    """Which brain does which job (llm.ROLES), shown read-only for now."""
+    try:
+        import brainconf
+        return [{"role": r, "brain": b} for r, b in brainconf.role_lines()]
+    except Exception:
+        return []
+
+
 def _brains(data):
     out = []
     for name, b in data["brains"].items():
@@ -138,6 +147,7 @@ def state():
                                        "delilah-status.json"), {}).get("mode", "normal"),
         "history": {"on": data.get("history", True), "days": int(data.get("history_days", 30))},
         "spent": round(spent, 3),
+        "roles": _roles(),
         "status": _read(STATUS, {}),
         "running": {"delilah": _running("delilah.service"), "hud": _running("delilah-hud.service")},
         "skills": [{k: s[k] for k in ("name", "description", "steps")} for s in skills.all_skills()],

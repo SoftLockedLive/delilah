@@ -94,10 +94,15 @@ _patched = {}
 
 def live_name():
     """The live brain's key in settings: the chosen brain when it is a
-    realtime one, else the first realtime brain set up."""
+    realtime one, else the "voice" role's (llm.ROLES: "live") when that
+    is a realtime brain, else the first realtime brain set up."""
+    import llm
     data = settings.load()
     if settings.brain().get("kind") == "realtime":
         return data["brain"]
+    named = llm.roles().get("voice")
+    if isinstance(named, str) and named in data["brains"] and data["brains"][named].get("kind") == "realtime":
+        return named
     return next((n for n, b in data["brains"].items() if b.get("kind") == "realtime"), "live")
 
 

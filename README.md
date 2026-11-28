@@ -190,6 +190,24 @@ that sees the conversation and calls her actions itself (good for big
 models); `false` is the small-model way (instant rules, then a tool picker,
 then a talker), which works well with a local 9B.
 
+Some jobs have their own brain, the "roles" in `settings.json` (only what
+you change needs to be there; `delilah settings` and the settings page show
+them):
+
+| role | default | what for |
+|---|---|---|
+| `default` | the brain chosen above | talking and doing things |
+| `texts` | `local` | drafting your texts (never handed to a cloud brain when it fails) |
+| `quick` | `local` | small background jobs: summaries of Claude's replies, picking facts to remember (the chosen brain steps in if the local one doesn't answer) |
+| `voice` | `live` | the live voice |
+| `vision` | the chosen brain, if it can see | looking at the screen |
+| `private` | `local` | every job while private mode is on (must be an Ollama brain) |
+
+What a brain can do comes from its kind (`ollama`: tools, stream, json;
+`openai`: also vision; `realtime`: tools, audio, vision); `"caps": [...]` in
+a brain's settings overrides it. A role whose brain can't do what a request
+needs uses the default brain instead.
+
 With Claude Code installed, hard questions can go to a bigger model through
 your existing Claude Code login ("ask the smart model ...", or she offers
 when something is past her). It gets the question and web search only.
@@ -312,7 +330,9 @@ What stays on this PC, always: the microphone stream (nothing is recorded
 to disk except replay tests you record yourself), your voice print, the
 notes, `USER.md`, the history (`~/.local/share/delilah/history/`, mode 600,
 30 days, `delilah history forget` deletes it), timing logs, and the drafting
-of texts (always the local brain).
+of texts (always the local brain). Summaries of Claude's replies and picking
+facts to remember from a conversation also run on the local brain (the
+`quick` role); only when it isn't answering does the chosen brain do them.
 
 What leaves it, and when:
 

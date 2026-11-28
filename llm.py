@@ -7,8 +7,17 @@ num_ctx}, "format": "json", "stream"}) and gets back Ollama's shape
 translated to the OpenAI chat-completions format and the answer translated
 back, so the rest of the code never needs to know which it was.
 
-    chat(body, timeout)    -> {"message": {...}}
-    stream(body, timeout)  -> yields text pieces as they arrive
+    chat(body, timeout, role="default")    -> {"message": {...}}
+    stream(body, timeout, role="default")  -> yields text pieces as they arrive
+
+Roles say which brain does which job (settings "roles", ROLES below):
+"default" is the brain chosen; "texts" drafts texts (never a cloud brain
+unless you set it so); "quick" small background jobs (summaries, picking
+facts to remember); "voice" the live voice brain; "vision" looking at the
+screen; "private" what every role uses in private mode. Each brain kind
+has capabilities (KIND_CAPS; a brain's "caps" setting overrides them): a
+role whose brain can't do what the request needs falls back to the
+default brain.
 """
 
 import json
@@ -21,6 +30,65 @@ import settings
 # temperature, older servers no max_completion_tokens...). When one is
 # refused it is dropped and the call made again; remembered per model.
 _refused = {}
+
+
+# What each kind of brain can do. "tools": calls her actions; "stream":
+# answers a piece at a time; "vision": takes images; "audio": hears and
+# speaks itself (the live brain); "json": can be held to a JSON reply. A
+# brain's own settings may say otherwise: "caps": ["tools", "stream"] for
+# an Ollama model that can't see, or one that can (add "vision").
+KIND_CAPS = {"ollama": ("tools", "stream", "json"),
+             "openai": ("tools", "stream", "vision", "json"),
+             "realtime": ("tools", "audio", "vision")}
+# Which brain does which job (settings "roles" overrides any of them). None
+# = the default brain. "vision" is the default brain when it can see, else
+# none; "private" is what every role uses while private mode is on.
+ROLES = {"default": None, "texts": "local", "private": "local", "quick": "local",
+         "voice": "live", "vision": None}
+ROLE_NEEDS = {"voice": {"audio"}, "vision": {"vision"}}
+# Jobs that are on the local brain because of what they carry (their texts):
+# when it fails they fail, they are never handed to a cloud brain instead.
+PRIVATE_ROLES = {"texts", "private"}
+
+
+def caps(conf):
+    """The capabilities of one brain (its "caps" setting, else its kind's)."""
+    own = conf.get("caps")
+    if isinstance(own, (list, tuple)):
+        return set(own)
+    return set(KIND_CAPS.get(conf.get("kind"), ()))
+
+
+def roles():
+    """Every role -> the brain name set for it (None = the default brain)."""
+    got = settings.load().get("roles")
+    return {**ROLES, **(got if isinstance(got, dict) else {})}
+
+
+def role_brain(role="default", needs=()):
+    """The brain settings for one job, or None when no brain can do it
+    (vision on a brain that can't see). needs: capabilities this request
+    needs on top of the role's own (tools, json, ...)."""
+    want = set(ROLE_NEEDS.get(role, ())) | set(needs)
+    data = settings.load()
+    if settings.get("private"):             # nothing to a cloud AI: a brain on this network
+        name = roles().get("private") or "local"
+        conf = settings.brain(name)
+        if conf.get("kind") != "ollama":
+            conf = settings.brain("local")
+        return conf if want <= caps(conf) else None
+    name = roles().get(role) if role != "default" else None
+    if name and name != "default" and (name in data["brains"] or name == "local"):
+        conf = settings.brain(name)         # ("local" is there even when not listed)
+        if want <= caps(conf):
+            return conf
+    if role in PRIVATE_ROLES:               # never "the default" for these: that may be a cloud
+        conf = settings.brain("local")
+        return conf if want <= caps(conf) else None
+    if role == "voice":                     # the voice brain is a live one or nothing
+        return None
+    conf = target()                         # the default brain (a text brain)
+    return conf if want <= caps(conf) else None
 
 
 def target():
@@ -170,17 +238,59 @@ def _chat(conf, body, timeout):
     return json.load(_ollama(conf, body, timeout))
 
 
-def chat(body, timeout=60, local=False):
-    """local=True: always the "local" brain, whatever is chosen (used for
-    drafting texts, which must not go to a cloud AI)."""
-    conf = settings.brain("local") if local else _pick()
+def _needs(body):
+    """The capabilities a request body needs."""
+    need = set()
+    if body.get("tools"):
+        need.add("tools")
+    if body.get("format") == "json":
+        need.add("json")
+    if any(m.get("images") for m in body.get("messages") or []):
+        need.add("vision")
+    return need
+
+
+def _for_role(role, body):
+    """The brain a role's request goes to. "default" is _pick() exactly as
+    before (the chosen brain, local when it's down or has no key); another
+    role is its own brain when that is a text brain that can do the
+    request, else the default."""
+    if role == "default":
+        return _pick()
+    conf = role_brain(role, _needs(body))
+    if conf is None or conf.get("kind") not in ("ollama", "openai"):
+        # (a texts job never goes to the default brain: that may be a cloud)
+        return settings.brain("local") if role in PRIVATE_ROLES else _pick()
+    if conf["name"] == "local":
+        return conf
+    if conf["kind"] == "openai" and conf.get("key") and not settings.key(conf):
+        return settings.brain("local")      # its key file is missing
+    return conf
+
+
+def chat(body, timeout=60, local=False, role="default"):
+    """role: which job this is (ROLES): "texts" for drafting texts (the
+    local brain: they must not go to a cloud AI), "quick" for small jobs.
+    local=True is the old name for role="texts"."""
+    if local:
+        role = "texts"
+    conf = _for_role(role, body)
     body = {**body, "stream": False}
     try:
         return _chat(conf, body, timeout)
     except Exception as e:
-        if conf["name"] == "local":
+        if conf["name"] != "local":
+            return _chat(_fallback(conf, e), body, timeout)
+        if role == "default" or role in PRIVATE_ROLES or settings.get("private"):
             raise
-        return _chat(_fallback(conf, e), body, timeout)
+        # A small job on the local brain, which isn't answering: the
+        # default brain does it instead, as before roles existed.
+        other = _pick()
+        if other["name"] == "local":
+            raise
+        print("   local brain failed for a %s job (%s): %s instead" % (role, e, other["name"]),
+              flush=True)
+        return _chat(other, body, timeout)
 
 
 def _stream(conf, body, timeout):
@@ -203,8 +313,8 @@ def _stream(conf, body, timeout):
             yield piece
 
 
-def stream(body, timeout=60):
-    conf = _pick()
+def stream(body, timeout=60, role="default"):
+    conf = _for_role(role, body)
     body = {**body, "stream": True}
     try:
         pieces = _stream(conf, body, timeout)

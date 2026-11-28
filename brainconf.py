@@ -88,6 +88,17 @@ def show():
     print("brain:        %s" % data["brain"])
     for n, b in data["brains"].items():
         print("  %s %-8s %s" % ("*" if n == data["brain"] else " ", n, describe(n, b)))
+    print("roles:        %s" % ", ".join("%s %s" % (r, n) for r, n in role_lines()))
+
+
+def role_lines():
+    """[(role, the brain it uses now)] for `delilah settings` and the page."""
+    import llm
+    out = []
+    for role in llm.ROLES:
+        conf = llm.role_brain(role)
+        out.append((role, conf["name"] if conf else "none"))
+    return out
 
 
 def restart():

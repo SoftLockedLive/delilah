@@ -17,8 +17,8 @@ from commands import action, CL, CLAUDE_ASKED, clean, DICTATION, PENDING, Sorry
 
 
 def summarize(text):
-    """Three short sentences from the local model; the opening paragraph if
-    the model isn't running."""
+    """Three short sentences from the "quick" brain (llm.ROLES: the local
+    one); the opening paragraph if no model answers."""
     body = {"model": commands.MODEL, "stream": False, "think": False,
             "options": {"temperature": 0, "num_ctx": commands.NUM_CTX},
             "messages": [
@@ -30,7 +30,7 @@ def summarize(text):
                  "markdown, no preamble."},
                 {"role": "user", "content": text[:6000]}]}
     try:
-        out = llm.chat(body, 60)
+        out = llm.chat(body, 60, role="quick")
         return out["message"]["content"].strip()
     except Exception:
         return " ".join(re.split(r"(?<=[.!?]) +", text)[:3])

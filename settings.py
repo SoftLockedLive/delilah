@@ -14,6 +14,11 @@ DEFAULTS below.
      "private": false,           true = nothing said goes to a cloud AI
      "spellings": [],            extra ways the wake detector may hear the name
      "brains": {NAME: {...}}     see below
+     "roles": {...}              which brain does which job; only what you
+                                 change: {"default": null, "texts": "local",
+                                 "quick": "local", "private": "local",
+                                 "voice": "live", "vision": null} (llm.ROLES;
+                                 null = the brain chosen above)
      "heads_up": {...}           what she tells you without being asked
      "mic": "",                  PulseAudio/PipeWire source name ("pactl list
                                  short sources"); "" = the default source
@@ -72,7 +77,9 @@ A brain is one entry:
 "openai" is any server that speaks the OpenAI chat format: OpenAI itself,
 Gemini (https://generativelanguage.googleapis.com/v1beta/openai), OpenRouter,
 Anthropic (https://api.anthropic.com/v1), LM Studio, vLLM... "key" is a file
-name in ~/.config/delilah (mode 600) or omitted for none. "agent": one model
+name in ~/.config/delilah (mode 600) or omitted for none. "caps": what it
+can do, when not what its kind can (llm.KIND_CAPS), e.g. ["tools", "stream",
+"json", "vision"] for a local model that can see. "agent": one model
 hears the whole conversation and calls her actions itself (big models);
 false = the small-model way (rules, then a tool picker, then a talker).
 

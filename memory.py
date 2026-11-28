@@ -80,7 +80,9 @@ def extract(lines, known):
             "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 200},
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": said}]}
-    reply = llm.chat(body, 90)["message"]["content"]
+    # a background job: the "quick" brain (the local one by default), so
+    # what was said is sifted on this PC (llm.ROLES)
+    reply = llm.chat(body, 90, role="quick")["message"]["content"]
     facts = json.loads(reply).get("facts") or []
     return [f.strip() for f in facts if isinstance(f, str) and len(f.split()) >= 4][:3]
 
