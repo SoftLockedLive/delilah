@@ -162,7 +162,7 @@ class Face:
         for x in (86, 100, 114):
             cr.move_to(x, 26); cr.line_to(x + (x - 100) * 0.15, 40); stroke(90, 3)
         cr.rectangle(65, 60, 70, 9); fill(40)       # band
-        cr.arc(120, 64, 4, 0, TAU); fill(220)       # badge
+        cr.arc(120, 64, 2.5, 0, TAU); fill(150)     # badge: small and dim (bright, it read as letters)
         by, lift = 101 - s["brow"], 3 if self.mode == "think" else 0
         cr.move_to(70, by + 1); quad(78, by - 3, 86, by); stroke(20, 3.4)
         cr.move_to(114, by - lift); quad(122, by - 3 - lift, 130, by + 1); stroke(20, 3.4)
