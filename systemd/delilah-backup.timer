@@ -1,0 +1,12 @@
+[Unit]
+Description=Delilah's nightly backup (settings "backup": "at")
+
+[Timer]
+# Filled in from settings.json "backup": {"at": "HH:MM"} by scripts/install.sh;
+# Persistent: a night the PC was off is made up at the next start.
+OnCalendar=*-*-* @BACKUP_AT@
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

@@ -2,32 +2,65 @@
 # Install Delilah for the current user (no sudo; nothing outside your home).
 #
 #   scripts/install.sh [--gpu] [--hud] [--echo-cancel] [--waybar] [--no-start]
+#   scripts/install.sh --units
 #
 #   --gpu          Whisper on an NVIDIA GPU (pip CUDA 12 libraries, ~1 GB)
 #   --hud          the on-screen HUD service (needs system packages, see README)
 #   --echo-cancel  a PipeWire echo-cancelled mic, so you can talk over her on speakers
 #   --waybar       copy the Waybar chip script to ~/.local/share/delilah/
 #   --no-start     set everything up but don't start the service
+#   --units        only the systemd units and timers again (after an update, or
+#                  after changing "backup" in settings.json); no restart
 #
 # Steps: .venv with uv + requirements.txt, the models (scripts/fetch-models.sh),
 # the Whisper models warmed up, a `delilah` command in ~/.local/bin, and
-# systemd --user units from systemd/. Safe to run again.
+# systemd --user units from systemd/ (the nightly backup timer only when
+# settings.json has "backup": {"to": ...}). Safe to run again.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd "$HERE"
 
-GPU=0 HUD=0 EC=0 WAYBAR=0 START=1
+GPU=0 HUD=0 EC=0 WAYBAR=0 START=1 ONLY_UNITS=0
 for a in "$@"; do
   case $a in
     --gpu) GPU=1 ;; --hud) HUD=1 ;; --echo-cancel) EC=1 ;; --waybar) WAYBAR=1 ;;
-    --no-start) START=0 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    --no-start) START=0 ;; --units) ONLY_UNITS=1 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
 
 say() { printf '\n== %s\n' "$*"; }
 need() { command -v "$1" >/dev/null || { echo "missing: $1 ($2)" >&2; exit 1; }; }
+UNITS="$HOME/.config/systemd/user"
+# a template from systemd/ with the repo path and the timers' times filled in (ops.py)
+render() { .venv/bin/python ops.py render-unit "$1" > "$UNITS/$1"; echo "  $UNITS/$1"; }
+
+timers() {
+  render delilah-backup.service
+  render delilah-backup.timer
+  systemctl --user daemon-reload
+  to=$(.venv/bin/python -c 'import ops; print(ops.backup_conf()["to"])')
+  if [[ -n $to ]]; then
+    systemctl --user enable $1 delilah-backup.timer
+    echo "  nightly backup to $to (delilah backup by hand any time)"
+  else
+    systemctl --user disable --now delilah-backup.timer 2>/dev/null || true
+    echo "  nightly backup off (set \"backup\": {\"to\": \"/a/folder\"} in settings.json, then --units)"
+  fi
+}
+
+if (( ONLY_UNITS )); then
+  [[ -x .venv/bin/python ]] || { echo "not installed yet: run scripts/install.sh first" >&2; exit 1; }
+  say "systemd --user units (again)"
+  mkdir -p "$UNITS"
+  render delilah.service
+  [[ -f $UNITS/delilah-hud.service ]] && render delilah-hud.service
+  [[ -f $UNITS/delilah-echo-cancel.service ]] && render delilah-echo-cancel.service
+  timers --now
+  echo "  (nothing restarted: systemctl --user restart delilah to use a changed delilah.service)"
+  exit 0
+fi
 
 say "checking the system"
 need uv "install it: curl -LsSf https://astral.sh/uv/install.sh | sh"
@@ -73,10 +106,8 @@ echo "  ~/.local/bin/delilah -> $HERE/delilah.py"
 case :$PATH: in *:$HOME/.local/bin:*) ;; *) echo "  (add ~/.local/bin to your PATH)";; esac
 
 say "systemd --user units"
-UNITS="$HOME/.config/systemd/user"
 mkdir -p "$UNITS" "$HOME/.config/delilah"
 chmod 700 "$HOME/.config/delilah"
-render() { sed "s#@DELILAH_HOME@#$HERE#g" "systemd/$1" > "$UNITS/$1"; echo "  $UNITS/$1"; }
 render delilah.service
 (( HUD )) && render delilah-hud.service
 if (( EC )); then
@@ -103,6 +134,9 @@ if (( START )); then
   systemctl --user enable --now delilah.service
   (( HUD )) && systemctl --user enable --now delilah-hud.service
 fi
+
+say "timers"
+if (( START )); then timers --now; else timers; fi
 
 say "done"
 cat <<TXT

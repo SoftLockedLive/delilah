@@ -49,5 +49,6 @@
   "claude": "every", "claude_read": "notice", "claude_waiting": true,
   "notifications": "some", "notify_apps": ["KDE Connect", "discord"],
   "mode": "normal", "auto_gaming": true, "nudges": true
- }
+ },
+ "backup": {"to": "", "keep": 14, "keys": false, "at": "02:30"}
 }

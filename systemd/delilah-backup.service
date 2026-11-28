@@ -1,0 +1,12 @@
+[Unit]
+Description=Delilah's nightly backup: settings, voice print, skills, notes, history (ops.py)
+Documentation=file://@DELILAH_HOME@/README.md
+
+[Service]
+Type=oneshot
+# Straight to ops.py (light imports): a backup still runs when another module
+# of hers is broken. A destination that isn't there is skipped (exit 0).
+ExecStart=@DELILAH_HOME@/.venv/bin/python @DELILAH_HOME@/ops.py backup
+WorkingDirectory=@DELILAH_HOME@
+Nice=15
+IOSchedulingClass=idle

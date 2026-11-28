@@ -1,13 +1,17 @@
-"""Keeping her running: updating a git install safely.
+"""Keeping her running: updating a git install safely, backups.
 
     delilah update [--yes]     pull the new version, test it, restart, roll back if she breaks
     delilah update --check     only say whether there is a new version
+    delilah backup [--to DIR] [--with-keys]   a dated .tar.gz of her settings and data
+    delilah restore ARCHIVE [--yes]           put one back (keeps a copy of what it replaces)
 
 Runs from the command line (delilah.py hands these words over before it
 imports anything heavy, so `delilah update` still works when a module of
 hers is broken). Light imports only: settings, and the standard library.
 """
 
+import datetime
+import io
 import json
 import os
 import re
@@ -15,6 +19,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -326,7 +331,7 @@ def update_line(repo=HERE, fetch=True):
 
 def check_lines():
     """[(ok, text)] for `delilah check`."""
-    return [update_line()]
+    return [update_line(), backup_line()]
 
 
 def local_changes(repo):
@@ -443,6 +448,331 @@ def update(args, repo=HERE):
     say("\nUpdated %s -> %s." % (old[:7], new[:7]))
     return 0
 
+# ---- backup and restore -------------------------------------------------------
+
+# What a backup holds. From ~/.config/delilah (settings.DIR):
+CONFIG_FILES = ("settings.json", "USER.md", "notes.json", "text-names.json",
+                "notify-apps.json", "planner.json", "voices-others.npz", "web/devices.json")
+CONFIG_GLOBS = ("voiceprint*.npz",)
+CONFIG_DIRS = ("skills",)
+# ...only with "keys": true / --with-keys: the brains' API keys, and her web
+# server's private key with its certificate (the phones pin that certificate).
+KEY_GLOBS = ("*.key", "web/key.pem", "web/cert.pem", "web/cert-names.json")
+# From ~/.local/share/delilah:
+DATA_FILES = ("timing.jsonl",)
+DATA_DIRS = ("history", "replay")
+NAME = re.compile(r"delilah-\d{4}-\d\d-\d\d-\d{4}(?:-\d+)?\.tar\.gz")
+MANIFEST = "delilah-backup.json"
+REACH_WAIT = 20                  # seconds a network share gets to answer
+
+
+def backup_conf():
+    got = settings.section("backup") or {}
+    try:
+        keep = max(1, int(got.get("keep", 14)))
+    except (TypeError, ValueError):
+        keep = 14
+    return {"to": str(got.get("to") or "").strip(), "keep": keep,
+            "keys": bool(got.get("keys")), "at": got.get("at", "02:30")}
+
+
+def _state_file():
+    return os.path.join(data_dir(), "backup.json")
+
+
+def _state():
+    try:
+        with open(_state_file()) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(**values):
+    st = {**_state(), **values}
+    os.makedirs(data_dir(), mode=0o700, exist_ok=True)
+    tmp = _state_file() + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, indent=1)
+    os.replace(tmp, _state_file())
+
+
+def backup_files(keys=False):
+    """[(path on disk, name in the archive)]: config/... and data/..."""
+    import glob
+    out = []
+
+    def add(base, prefix, rel):
+        path = os.path.join(base, rel)
+        if os.path.isfile(path) and not os.path.islink(path):
+            out.append((path, prefix + rel))
+        elif os.path.isdir(path) and not os.path.islink(path):
+            for root, dirs, files in os.walk(path):
+                dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+                for f in sorted(files):
+                    full = os.path.join(root, f)
+                    if f.endswith((".tmp", ".part")) or os.path.islink(full):
+                        continue
+                    out.append((full, prefix + os.path.relpath(full, base)))
+
+    conf, data = settings.DIR, data_dir()
+    for rel in CONFIG_FILES + CONFIG_DIRS:
+        add(conf, "config/", rel)
+    for pattern in CONFIG_GLOBS + (KEY_GLOBS if keys else ()):
+        for path in sorted(glob.glob(os.path.join(conf, pattern))):
+            add(conf, "config/", os.path.relpath(path, conf))
+    for rel in DATA_FILES + DATA_DIRS:
+        add(data, "data/", rel)
+    seen, unique = set(), []
+    for item in out:
+        if item[1] not in seen:
+            seen.add(item[1])
+            unique.append(item)
+    return unique
+
+
+def reachable(path, wait=REACH_WAIT):
+    """(ok, why not): is the folder there and writable? Asked in a child
+    process: a network share that went away can hang whoever looks at it
+    (an autofs mount timing out, a hard NFS mount), and only the child is
+    left waiting."""
+    try:
+        p = subprocess.Popen([sys.executable, "-c",
+                              "import os, sys; p = sys.argv[1]; "
+                              "sys.exit(0 if os.path.isdir(p) and os.access(p, os.W_OK) else 3)",
+                              path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    except OSError as e:
+        return False, str(e)
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        code = p.poll()
+        if code is not None:
+            return (True, "") if code == 0 else (False, "isn't there (or isn't writable)")
+        time.sleep(0.1)
+    try:
+        p.kill()
+    except OSError:
+        pass
+    return False, "didn't answer in %d s" % wait
+
+
+def _archive_name(dest, now):
+    base = "delilah-%s" % now.strftime("%Y-%m-%d-%H%M")
+    name, n = base + ".tar.gz", 2
+    while os.path.exists(os.path.join(dest, name)):
+        name, n = "%s-%d.tar.gz" % (base, n), n + 1
+    return name
+
+
+def write_archive(path, files, keys):
+    """A .tar.gz (mode 600) of files [(disk path, archive name)] plus a manifest."""
+    tmp = path + ".part"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f, tarfile.open(fileobj=f, mode="w:gz") as tar:
+            info = json.dumps({"made": datetime.datetime.now().isoformat(timespec="seconds"),
+                               "files": len(files), "keys": bool(keys),
+                               "name": settings.name()}, indent=1).encode()
+            ti = tarfile.TarInfo(MANIFEST)
+            ti.size, ti.mtime, ti.mode = len(info), int(time.time()), 0o600
+            tar.addfile(ti, io.BytesIO(info))
+            for disk, name in files:
+                try:
+                    tar.add(disk, arcname=name, recursive=False)
+                except OSError:
+                    pass                    # gone since it was listed (a rotated log)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def prune(dest, keep):
+    """Delete all but the newest `keep` of her archives in dest (names only
+    she makes; anything else there is left alone). Returns what was removed."""
+    mine = sorted(n for n in os.listdir(dest) if NAME.fullmatch(n))
+    gone = mine[:-keep] if keep and len(mine) > keep else []
+    for n in gone:
+        try:
+            os.remove(os.path.join(dest, n))
+        except OSError:
+            pass
+    return gone
+
+
+def _size(n):
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return ("%d %s" % (n, unit)) if unit == "bytes" else "%.1f %s" % (n, unit)
+        n /= 1024.0
+
+
+def backup(args):
+    """`delilah backup [--to DIR] [--with-keys]`. Exit 0 also when the
+    destination isn't there (skipped, one notification a day)."""
+    if os.geteuid() == 0:
+        say("Don't run this as root: her files are in your own home.")
+        return 1
+    conf = backup_conf()
+    dest, keys = conf["to"], conf["keys"] or "--with-keys" in args
+    if "--to" in args:
+        i = args.index("--to")
+        if i + 1 >= len(args):
+            say("--to needs a folder")
+            return 2
+        dest = args[i + 1]
+    if not dest:
+        say('Backups are off: set "backup": {"to": "/a/folder"} in settings.json, '
+            "or run delilah backup --to FOLDER.")
+        return 0
+    dest = os.path.expanduser(dest)
+    ok, why = reachable(dest)
+    if not ok:
+        say("Backup skipped: %s %s (a network share that isn't mounted?)." % (dest, why))
+        today = datetime.date.today().isoformat()
+        if _state().get("missing_notified") != today:
+            notify("%s's backup skipped" % settings.name(),
+                   "%s %s. Tried again at the next backup." % (dest, why))
+            _save_state(missing_notified=today)
+        _save_state(last_try={"at": time.time(), "ok": False, "why": "%s %s" % (dest, why)})
+        return 0
+    files = backup_files(keys)
+    path = os.path.join(dest, _archive_name(dest, datetime.datetime.now()))
+    try:
+        write_archive(path, files, keys)
+    except OSError as e:
+        say("Backup failed: %s" % e)
+        notify("%s's backup failed" % settings.name(), str(e))
+        _save_state(last_try={"at": time.time(), "ok": False, "why": str(e)})
+        return 1
+    gone = prune(dest, conf["keep"])
+    size = os.path.getsize(path)
+    say("Backed up %d files to %s (%s; %s)." % (
+        len(files), path, _size(size),
+        "API keys and the web server's key included" if keys else
+        "API keys and the web server's key not included: --with-keys adds them"))
+    if gone:
+        say("Kept the newest %d; removed %s." % (conf["keep"], ", ".join(gone)))
+    _save_state(last={"at": time.time(), "file": path, "files": len(files), "size": size,
+                      "keys": keys},
+                last_try={"at": time.time(), "ok": True, "why": ""})
+    return 0
+
+
+def backup_line():
+    """(ok, text) for `delilah check`."""
+    conf, st = backup_conf(), _state()
+    last, tried = st.get("last") or {}, st.get("last_try") or {}
+    when = (lambda t: datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M"))
+    if not conf["to"]:
+        if last:
+            return True, "backup: off; the last one (by hand) %s, %s" % (when(last["at"]), last["file"])
+        return False, 'backup: off (set "backup": {"to": "/a/folder"} in settings.json)'
+    if tried and not tried.get("ok"):
+        return False, "backup: the last try (%s) was skipped: %s" % (when(tried["at"]), tried.get("why"))
+    if not last:
+        return False, "backup: to %s at %s every night, none made yet" % (conf["to"], conf["at"])
+    old = time.time() - last["at"] > 3 * 86400
+    return not old, "backup: %s, %s%s" % (when(last["at"]), last["file"],
+                                           " (over 3 days ago: is the timer on?)" if old else "")
+
+
+def _member_target(name):
+    """Where an archive member goes, or None if it isn't one of hers."""
+    parts = name.split("/")
+    if not name or name.startswith("/") or ".." in parts or "" in parts[1:] or len(parts) < 2:
+        return None
+    base = {"config": settings.DIR, "data": data_dir()}.get(parts[0])
+    return os.path.join(base, *parts[1:]) if base else None
+
+
+def read_archive(path):
+    """(manifest, [(member, target)]) or raises ValueError for anything that
+    isn't plainly one of her backups (links, devices, paths outside her folders)."""
+    out, manifest = [], {}
+    with tarfile.open(path, "r:gz") as tar:
+        for m in tar.getmembers():
+            if m.name == MANIFEST and m.isfile():
+                manifest = json.loads(tar.extractfile(m).read() or b"{}")
+                continue
+            target = _member_target(m.name)
+            if target is None or not (m.isfile() or m.isdir()):
+                raise ValueError("%s isn't one of her backups (it has %s)" % (path, m.name))
+            if m.isfile():
+                out.append((m, target))
+    return manifest, out
+
+
+def restore(args):
+    """`delilah restore ARCHIVE [--yes]`: asks, stops the service, keeps a copy
+    of every file it replaces, puts the archive's files back, restarts."""
+    if os.geteuid() == 0:
+        say("Don't run this as root: her files are in your own home.")
+        return 1
+    paths = [a for a in args if not a.startswith("-")]
+    if len(paths) != 1:
+        say("delilah restore ARCHIVE   (one of the delilah-*.tar.gz backups)")
+        return 2
+    path = os.path.expanduser(paths[0])
+    try:
+        manifest, members = read_archive(path)
+    except (OSError, tarfile.TarError, ValueError) as e:
+        say("Can't restore %s: %s" % (path, e))
+        return 1
+    replaced = [t for _, t in members if os.path.exists(t)]
+    say("%s: made %s, %d files%s." % (os.path.basename(path), manifest.get("made", "?"),
+                                      len(members), ", with keys" if manifest.get("keys") else ""))
+    say("It puts back her settings and data in %s and %s; %d of your files are replaced "
+        "(a copy of them is kept first). Files not in it are left as they are."
+        % (settings.DIR, data_dir(), len(replaced)))
+    if "--yes" not in args and "-y" not in args:
+        if not sys.stdin.isatty():
+            say("No terminal to ask in: run `delilah restore ARCHIVE --yes`.")
+            return 1
+        if not ask("Restore it?"):
+            say("Nothing restored.")
+            return 1
+    was = unit_state()
+    if was in ("active", "activating"):
+        say("== stopping delilah")
+        systemctl("stop", "delilah.service")
+    saved = ""
+    if replaced:
+        folder = os.path.join(data_dir(), "before-restore")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        keep = []
+        for t in replaced:
+            if t.startswith(settings.DIR + os.sep):
+                keep.append((t, "config/" + os.path.relpath(t, settings.DIR)))
+            else:
+                keep.append((t, "data/" + os.path.relpath(t, data_dir())))
+        saved = write_archive(os.path.join(folder, _archive_name(folder, datetime.datetime.now())),
+                              keep, keys=True)
+        say("== the files it replaces are saved in %s" % saved)
+    with tarfile.open(path, "r:gz") as tar:
+        for m, target in members:
+            os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+            src = tar.extractfile(m)
+            tmp = target + ".restore.tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                shutil.copyfileobj(src, f)
+            os.chmod(tmp, (m.mode & 0o700) or 0o600)
+            os.replace(tmp, target)
+    say("== restored %d files" % len(members))
+    if was in ("active", "activating"):
+        systemctl("start", "delilah.service")
+        say("== delilah started again")
+    say("Done.%s" % (" Undo: delilah restore %s" % saved if saved else ""))
+    return 0
+
 
 def cli(args):
     if not args:
@@ -450,6 +780,13 @@ def cli(args):
     cmd, rest = args[0], args[1:]
     if cmd == "update":
         return update(rest)
+    if cmd == "backup":
+        return backup(rest)
+    if cmd == "restore":
+        return restore(rest)
+    if cmd == "render-unit" and len(rest) == 1 and re.fullmatch(r"[\w@.-]+", rest[0]):
+        sys.stdout.write(render_unit(HERE, rest[0]))   # scripts/install.sh
+        return 0
     say(__doc__)
     return 2
 

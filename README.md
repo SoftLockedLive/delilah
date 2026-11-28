@@ -101,7 +101,9 @@ delilah check                 # what is found and what is missing
 3. The Whisper models, downloaded once from Hugging Face.
 4. A `delilah` command in `~/.local/bin`.
 5. systemd user units from `systemd/` (the repo path filled in), enabled and
-   started unless `--no-start`.
+   started unless `--no-start`; the nightly backup timer only when
+   `"backup": {"to": ...}` is set (see [Backups](#backups)).
+   `scripts/install.sh --units` does only this step again.
 
 For typing into windows she makes a virtual keyboard on `/dev/uinput`,
 which needs a udev rule or the `input` group, e.g.
@@ -130,6 +132,46 @@ If the tests fail she stays on the old commit and nothing is restarted. If
 she doesn't come back healthy she is rolled back to the old commit (and its
 packages), restarted again, and the new version's last log lines are
 printed. `--yes` skips the question (for scripts).
+
+## Backups
+
+```sh
+delilah backup --to /mnt/nas/delilah     # one now (any folder)
+delilah restore /mnt/nas/delilah/delilah-2026-11-28-0230.tar.gz
+```
+
+Every night, once you set a folder in `settings.json` and run
+`scripts/install.sh --units` (it turns the timer on; again after changing
+`"at"`):
+
+```json
+"backup": {"to": "/mnt/nas/delilah", "keep": 14, "keys": false, "at": "02:30"}
+```
+
+A backup is one `delilah-YYYY-MM-DD-HHMM.tar.gz` (mode 600) of
+`~/.config/delilah` (settings, voice print, the voices she learned as not
+you, `USER.md`, skills, notes, the planner file, text names, the paired
+phones list) and `~/.local/share/delilah` (history, timing log, replay
+recordings). The newest `keep` stay; she only ever deletes her own dated
+archives.
+
+**API keys are not in it** (`*.key`), nor her web server's private key and
+certificate, unless `"keys": true` or `--with-keys`. The destination is
+often a network share that other people or machines can read: leave keys
+out unless that folder is yours alone. Without them a restored install needs
+its key files again, and the phones pair again (the server makes a new
+certificate, and the phones pin the old one).
+
+Point `"to"` at a folder *inside* the share. When it isn't there (the share
+isn't mounted, an automount times out) the night is skipped: no folder is
+made on the local disk, one notification a day says so, and the timer
+carries on. Persistent: a night the PC was off is made up at the next start.
+
+`delilah restore ARCHIVE` lists what it holds and asks, stops the service,
+saves the files it is about to replace in
+`~/.local/share/delilah/before-restore/` (so a restore can be undone with
+another restore), puts the archive's files back and starts her again. Files
+that aren't in the archive are left as they are.
 
 ## First run
 
@@ -468,6 +510,8 @@ delilah record-tests         say 22 everyday phrases + 10 wake-word clips once (
 delilah replay               run them through her ears and rules: what changed
 delilah replay --tune-wake   try wake-word settings on your own voice, suggest the best
 delilah update [--check] [--yes]   pull the new version, test it, restart; rolls back if she breaks
+delilah backup [--to DIR] [--with-keys]   her settings and data as a dated .tar.gz
+delilah restore ARCHIVE      put a backup back (asks; keeps a copy of what it replaces)
 ```
 
 `chat.py` is the same assistant by keyboard (JSON lines on stdin/stdout);
@@ -505,7 +549,7 @@ voice.py          Kokoro text-to-speech and playback
 wake.py           the keyword spotter; speaker.py the voice print
 persona.py        her personalities and stock lines; settings.py every setting
 proactive.py      heads-ups; modes.py the modes
-ops.py            keeping her running: update
+ops.py            keeping her running: update, backup and restore
 memory.py, history.py, skills.py, texts.py, claudecode.py, timing.py
 hud.py, face.py   the HUD
 webserver.py      HTTPS for the settings page and the phone app; web/ the page;

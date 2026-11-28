@@ -54,6 +54,15 @@ DEFAULTS below.
                                  "lan": false}. listen = addresses to serve
                                  on (127.0.0.1 always); lan = also every
                                  home-network address this PC has
+     "backup": {...}             nightly backups (ops.py, `delilah backup`):
+                                 {"to": "", "keep": 14, "keys": false,
+                                 "at": "02:30"}. to = a folder ("" = off; a
+                                 folder inside a network share is fine: when
+                                 it isn't there the night is skipped); keep =
+                                 how many archives stay; keys = also the API
+                                 key files and the web server's private key;
+                                 at = when (scripts/install.sh --units after
+                                 changing it)
     }
 
 "heads_up" (proactive.py):
@@ -134,6 +143,7 @@ DEFAULTS = {
     "planner": {"provider": ""},
     "sounds": {"cue": "/usr/share/sounds/freedesktop/stereo/message.oga"},
     "web": {"port": 8379, "listen": ["127.0.0.1"], "lan": False},
+    "backup": {"to": "", "keep": 14, "keys": False, "at": "02:30"},
 }
 
 HEADS_UP = {"calendar": True, "downloads": True, "claude": "every",
