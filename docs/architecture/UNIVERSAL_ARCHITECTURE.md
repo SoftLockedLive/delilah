@@ -1,0 +1,218 @@
+# Delilah architecture: where it stands and where it goes
+
+Status: proposal for review (28 Nov 2026). Nothing here is implemented yet.
+Short on purpose: what's good, what's in the way, the few interfaces worth
+adding, the order, and the decisions the owner has to make.
+
+## Decisions already made
+
+- **Linux + Android first.** Windows, macOS and iOS are not targets now; the
+  design just must not block them.
+- **The phone works without the PC.** It gets its own brain (a cloud AI it
+  calls directly) plus offline basics (music, volume, time and other small
+  phone tasks). Pairing with the PC adds PC actions and PC data; it is not
+  required.
+- **Incremental.** No rewrite, no new services, no new dependencies. Each
+  step ships on its own and keeps today's behaviour.
+- **Python stays the PC core.** The phone stays Kotlin. They share contracts
+  and test phrases, not code.
+
+## 1. How it works today (one screen)
+
+```
+ mic ─► wake.py (keyword spotter) ─► speaker.py (whose voice) ─► Whisper (delilah.py Ears)
+                                                                        │ text
+                          rules (commands.RULES) ◄──────────────────────┤
+                          brain (llm.py / realtime.py, tools = ACTIONS) ◄┘ if no rule
+                                         │
+                ACTIONS registry ── actions/*.py, plugins, planner provider
+                                         │
+          voice.py (Kokoro) ◄────────────┴────► status file ─► hud.py + face.py, Waybar chip
+ proactive.py + modes.py ── heads-ups (Claude hooks, notifications, calendar, nudges)
+ webserver.py ── settings page (web/, webapi.py), phone talk + pairing ─► chat.py workers
+ Android app ── own rules for music/volume/time, talks to webserver.py when paired
+```
+
+About 14,000 lines of Python. `commands.py` (2,200) is the hub: rules,
+the agent loop, the action registry, conversation state, `notify()`/`status()`.
+
+## 2. What is good and should be kept
+
+- **A fixed action registry, rules first.** She can only do what's in
+  `ACTIONS`; common phrases never reach a model. This is the safety model
+  and the speed model. Keep it.
+- **One settings file with defaults** (`settings.py`), re-read on change.
+- **The seams that already exist:** brains as data (`brainconf.py`), the
+  planner provider interface (`providers/`), plugins (`settings["plugins"]`),
+  skills as recipes, `face.py` as the single source of her look.
+- **The phone link:** pairing with a pinned certificate, per-device tokens,
+  per-device `chat.py` workers so a phone's conversation is separate and
+  never speaks on the PC; lock-screen rule (locked = phone-only commands).
+- **Privacy defaults that are already right:** texts drafted by the local
+  model only; typing/keys only from spoken rules, never a model's choice.
+- **Tests that use the real pipeline:** `tests/replay.py` (the owner's own
+  recordings), `tests/agenteval.py`, the speed log.
+
+## 3. What is in the way (most important first)
+
+1. **Linux calls are spread through the actions.** `hyprctl`, `wpctl`,
+   `playerctl`, `makoctl`, `grim`, `kdeconnect-cli`, `notify-send` are called
+   directly from `actions/pc.py` (~22 places), `actions/media.py`,
+   `commands.py`, `proactive.py`, `texts.py`. There is no seam where another
+   desktop (KDE, GNOME, Windows) could plug in, and actions can't be tested
+   without a live Hyprland session.
+2. **Global state in `commands.py`.** The conversation, the pending yes/no
+   question, `notify`, `status` are module globals; `chat.py` works by
+   replacing `commands.notify` for its whole process. It works, but every
+   new entry point (phone, page, a second phone) needs a new process, and
+   it's the hardest part of the code to change safely.
+3. **Actions don't say what they need.** Availability is guessed
+   (`not_set_up()`), confirmation is hand-written per action (`PENDING`),
+   nothing records "needs a desktop", "sends data off the PC" or "runs on
+   Android too". So the brain can be offered an action the device can't do.
+4. **Brains are three hard-coded kinds** (`ollama`, `openai`, `realtime`)
+   chosen by `if kind == ...`, with no record of what each can do (tools,
+   vision, streaming, audio). "Use the local model for this" is a one-off
+   flag (`llm.chat(local=True)`), not a setting.
+5. **Phone and PC duplicate logic with no shared contract.** The phone has
+   its own rule matcher, face port and presence logic in Kotlin. That
+   duplication is acceptable (different languages), but nothing stops them
+   drifting apart.
+6. **The phone has no brain of its own.** Without the PC it only does
+   music, volume and time.
+
+## 4. The target, kept small
+
+```
+ Core (Python, PC)                         Phone runtime (Kotlin)
+  ├─ Session (one conversation, its        ├─ offline rules (music, volume, time,
+  │   pending question, how to speak)      │   timers, alarms, ...)
+  ├─ Actions (registry + metadata)         ├─ own brain (cloud, user's key)
+  ├─ Brains (registry + capabilities       ├─ phone actions (Android intents)
+  │   + roles)                             └─ PC as an optional remote:
+  ├─ Heads-ups (events → modes → speech)        "this needs the PC" → webserver.py
+  └─ Settings
+ Adapters (per platform, PC)
+  ├─ desktop: windows, apps, workspaces, screenshot, lock, typing
+  ├─ media: play/pause/next, volume, audio outputs
+  ├─ notify: show a notification, read the notification list
+  └─ phone link: send a text (KDE Connect today)
+ Contracts shared by both: actions.json (ids, params, needs, confirm),
+ tests/phrases.json (phrase → expected action), docs/SERVER-API.md
+```
+
+## 5. The interfaces worth adding
+
+**Action metadata** (extends today's `@action`, backwards compatible):
+
+```python
+@action("Skip, pause or play the music.",
+        do="one of: play, pause, next, previous",
+        needs=("media",),          # adapter capabilities it requires
+        confirm=False,             # True: she asks first (today's PENDING cases)
+        sends_off_device=False)    # True: content may go to a cloud service
+def media(do): ...
+```
+The tool list offered to a brain = actions whose `needs` the current device
+has. `actions.json` is generated from this registry for the phone and docs.
+
+**Adapters** (plain Python classes, one module per platform):
+
+```python
+class Media:            # adapters/linux.py implements it with playerctl / wpctl
+    def control(self, do: str) -> None: ...
+    def volume(self, change: str) -> int: ...
+    def outputs(self) -> dict[str, str]: ...
+class Desktop: ...      # windows, apps, workspaces, screenshot, lock, type_text
+class Notify: ...       # show(title, body), recent() for heads-ups
+```
+`settings["platform"]` picks the module; a `fake` adapter records calls for
+tests. Today's code moves behind these one area at a time.
+
+**Brains with capabilities and roles:**
+
+```python
+class Brain:
+    caps: set[str]          # {"tools", "stream", "vision", "audio", "json"}
+    def chat(self, messages, tools=None, stream=False): ...
+```
+Kinds stay data in settings (`ollama`, `openai`-compatible covers OpenAI,
+Anthropic, Gemini, OpenRouter, llama.cpp server, LM Studio; `realtime`).
+Roles replace one-off flags:
+
+```json
+"roles": {"default": "openai", "private": "local", "texts": "local",
+          "quick": "local", "voice": "live", "vision": "openai"}
+```
+A role whose brain lacks a needed capability falls back to `default`, and
+`private` mode maps every role to a local brain.
+
+**Session** (replaces the globals in `commands.py`, done last): one object
+per conversation holding its history, pending question and a `say()`
+callback. The voice loop, each phone and the settings page each get one, in
+one process. Until then the `chat.py` workers stay.
+
+## 6. Phone without the PC
+
+- **Offline, always:** the rule set the app already has (music, volume,
+  time) plus timers, alarms, a stopwatch and opening apps, using Android
+  intents. Spoken with Android's text-to-speech.
+- **Its own brain:** an OpenAI-compatible client with the user's key, stored
+  with the Android Keystore. Used when the PC isn't reachable (or set to
+  always). It gets the phone's own actions as tools, not the PC's.
+- **With the PC paired:** requests that need PC actions or PC data (school,
+  calendar, notes, Claude, the desktop) go to `webserver.py` as today.
+- **Sync (later, optional):** the phone reads USER.md, notes and the
+  personality from the PC when paired, read-only at first. No server needed
+  in between.
+
+## 7. Security boundaries
+
+- **What leaves a device** is decided by roles: texts, email and anything
+  marked `sends_off_device` only go to a cloud brain if its role allows it;
+  private mode allows none.
+- **Typing and key presses** stay rule-only.
+- **Plugins run with full rights** (they're Python in her process). There is
+  no sandbox; document it, and show loaded plugins on the settings page.
+- **Phone:** locked = phone-only commands and nothing sent; tokens revocable
+  from both sides; the cloud key never leaves the phone.
+- **Settings page and phone API:** as in `docs/SERVER-API.md`.
+
+## 8. Testing
+
+- `tests/phrases.json`: one phrase list with expected actions, run by both
+  the Python rules and the Kotlin rules (stops drift).
+- The `fake` adapter: actions tested without Hyprland.
+- Keep `replay` (real voice), `agenteval` (brains), the speed log; add a
+  check that every action's `needs` is met on the platform it claims.
+
+## 9. Order (each step ships alone)
+
+1. **Action metadata** (`needs`, `confirm`, `sends_off_device`) + generated
+   `actions.json` + `tests/phrases.json`. No behaviour change.
+2. **Adapters, media first** (smallest), then notify, then desktop; the
+   fake adapter and tests come with each.
+3. **Brain capabilities + roles**, replacing `local=True`.
+4. **Phone runtime:** offline tasks (timers, alarms), its own brain, the
+   shared phrase tests in Kotlin.
+5. **Session object** replacing `commands.py` globals (largest; after the
+   tests from steps 1–2 exist).
+6. **Optional sync** of profile/notes to the phone.
+7. Later, if wanted: KDE/GNOME adapters, then Windows.
+
+## 10. Decisions (made 28 Nov 2026)
+
+1. **The phone's own brain:** OpenAI's small model (gpt-5.4-mini) through
+   the same OpenAI-compatible client. The key is the user's: they can paste
+   it on the phone, or the PC can hand its key over during pairing (opt-in,
+   over the pinned connection; stored with the Android Keystore). Paying
+   per request from the phone is accepted.
+2. **Offline phone tasks:** music, volume, time and date (have), plus timers,
+   alarms, a stopwatch, the flashlight, opening an app, and battery level.
+3. **Roles defaults:** `default` = the chosen brain; `texts`, `private` and
+   `quick` = local; `voice` = live; `vision` = the default brain if it can see,
+   else none.
+4. **Plugins:** full rights, listed on the settings page with what each one
+   adds.
+5. **Sync:** the phone copies the profile (USER.md), personality, name and
+   notes from the PC when paired, read-only; history stays on each device.
