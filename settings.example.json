@@ -1,0 +1,52 @@
+{
+ "_readme": "Copy what you need into ~/.config/delilah/settings.json (created with the defaults on the first run). settings.py explains every field. Values below are examples.",
+ "name": "Delilah",
+ "personality": "warm",
+ "voice": "af_heart",
+ "brain": "local",
+ "private": false,
+ "spellings": ["delila"],
+ "brains": {
+  "local": {"kind": "ollama", "url": "http://127.0.0.1:11434", "model": "qwen3.5:9b", "ctx": 4096, "agent": false},
+  "openai": {"kind": "openai", "url": "https://api.openai.com/v1", "model": "gpt-5.4-mini", "key": "openai.key", "agent": true},
+  "live": {"kind": "realtime", "model": "gpt-realtime-2.1-mini", "voice": "marin", "cap": 1.0, "key": "openai.key"}
+ },
+ "mic": "",
+ "monitors": {"main": "DP-1"},
+ "weather": {"place": "Denver", "lat": 39.74, "lon": -104.99, "units": "F"},
+ "apps": {
+  "minecraft": "org.prismlauncher.PrismLauncher",
+  "discord": "com.discordapp.Discord",
+  "music": "spotify"
+ },
+ "sites": {"my blog": "https://example.com"},
+ "vocabulary": ["Kubernetes", "Zelda"],
+ "word_fixes": [["\\bdelila\\b", "Delilah"]],
+ "audio_outputs": {"headphones": "bluez_output", "speakers": "alsa_output"},
+ "commands": {
+  "lock": "loginctl lock-session",
+  "bedtime": "",
+  "lights_on": "openrgb --mode static --color FFFFFF",
+  "lights_off": "openrgb --mode off",
+  "theme_list": "",
+  "theme_set": "",
+  "pulse": "",
+  "settings_page": ""
+ },
+ "browser_new_window": ["firefox", "--new-window"],
+ "terminal": "kitty",
+ "minecraft_servers": [{"name": "the server", "host": "minecraft.example.com", "port": 25565}],
+ "games": ["(?:^|/)MyGame\\.x86_64"],
+ "planner": {"provider": ""},
+ "texts": {"replace": [["\\bk\\b", "okay"]]},
+ "sounds": {"cue": "/usr/share/sounds/freedesktop/stereo/message.oga"},
+ "hud": {"on": true, "monitor": "", "margin": 210, "notifications": false, "face": "name", "colors": ""},
+ "history": true,
+ "history_days": 30,
+ "heads_up": {
+  "calendar": true, "downloads": true,
+  "claude": "every", "claude_read": "notice", "claude_waiting": true,
+  "notifications": "some", "notify_apps": ["KDE Connect", "discord"],
+  "mode": "normal", "auto_gaming": true, "nudges": true
+ }
+}

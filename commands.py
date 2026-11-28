@@ -1,0 +1,2209 @@
+"""Everything Delilah is allowed to do, and how spoken text maps onto it.
+
+Each @action below is one thing it can do. Text is first matched against
+RULES (instant, no AI). If no rule fits, the local model is shown the same
+action list and may pick one. Nothing outside this file can be run.
+
+To add a command: write an @action function, then add a line to RULES.
+
+The @action functions live in actions/<topic>.py (pc, media, desktop,
+info, planner, notes, claude, messages, assistant); this
+file keeps the shared helpers and state, RULES and the matcher, the models
+and handle(). It imports actions/ at its very end and re-exports every
+name, so the rest of Delilah still uses commands.<name> for everything.
+"""
+
+import collections
+import queue
+import shlex
+import shutil
+import configparser
+import datetime
+import difflib
+import glob
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.error
+import urllib.request
+
+import claudecode
+import llm
+import persona
+import settings
+import texts
+import voice
+
+HOME = os.path.expanduser("~")
+MODEL = settings.LOCAL["model"]              # use_brain() sets these before
+NUM_CTX = 4096                               # every request she handles
+AGENT = False                   # one model acts and talks (see brainconf.py)
+
+
+def use_brain():
+    """Point every model call at the brain that is set (llm.py picks it and
+    falls back to the local one when it doesn't answer)."""
+    global MODEL, NUM_CTX, AGENT
+    conf = llm.target()
+    MODEL, NUM_CTX, AGENT = conf["model"], llm.ctx(), llm.agent_wanted()
+    if conf["kind"] == "ollama" and AGENT:  # the tool list alone is ~4000
+        NUM_CTX = max(NUM_CTX, 8192)        # tokens: she needs the room
+    texts.NUM_CTX = NUM_CTX
+SINK = "@DEFAULT_AUDIO_SINK@"
+
+
+def hypr(lua, legacy):
+    """Run a Hyprland dispatcher under either config format: with
+    hyprland.lua `hyprctl dispatch` takes a Lua action and refuses the old
+    syntax; with hyprland.conf it is the other way round. Try the Lua one,
+    fall back to the old one. Does nothing off Hyprland."""
+    if not shutil.which("hyprctl"):
+        return ""
+    reply = sh("hyprctl", "dispatch", lua)
+    if reply.startswith("ok"):
+        return reply
+    return sh("hyprctl", "dispatch", *legacy.split())
+
+
+def on_hyprland():
+    """Running under Hyprland (its socket folder exists and hyprctl is here)."""
+    run = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    return bool(shutil.which("hyprctl")) and (
+        bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+        or bool(glob.glob(os.path.join(run, "hypr", "*", ".socket.sock"))))
+
+
+def user_command(name):
+    """A shell command from settings "commands" (as an argv list), or None
+    when it isn't set up on this PC."""
+    cmd = (settings.section("commands").get(name) or "").strip()
+    return shlex.split(os.path.expanduser(cmd)) if cmd else None
+
+
+def launch(*cmd):
+    """Start a program detached from her (through uwsm when the session
+    uses it, so it gets its own systemd scope)."""
+    if shutil.which("uwsm") and os.environ.get("UWSM_FINALIZE_VARNAMES") is not None:
+        return sh("uwsm", "app", "--", *cmd, wait=False)
+    return sh(*cmd, wait=False)
+
+
+def launch_desktop(desktop_id):
+    """Start an app by its .desktop id."""
+    if shutil.which("uwsm") and os.environ.get("UWSM_FINALIZE_VARNAMES") is not None:
+        return sh("uwsm", "app", "--", desktop_id + ".desktop", wait=False)
+    if shutil.which("gtk-launch"):
+        return sh("gtk-launch", desktop_id, wait=False)
+    return sh("gio", "launch", desktop_id + ".desktop", wait=False)
+
+
+# Spoken name -> .desktop id, for names the app list wouldn't find. Apps
+# are found by their own names already ("open firefox"); these are the
+# other words people use. Add your own under "apps" in settings.json.
+APP_ALIASES = {
+    "browser": "firefox", "web browser": "firefox",
+    "files": "org.gnome.Nautilus", "file manager": "org.gnome.Nautilus",
+    "calculator": "org.gnome.Calculator",
+    "volume mixer": "org.pulseaudio.pavucontrol",
+}
+APP_ALIASES.update({k.lower(): v for k, v in (settings.section("apps") or {}).items()})
+# Where "search X for ..." goes. {} is the query.
+SEARCH = {
+    "web": "https://duckduckgo.com/?q={}",
+    "youtube": "https://www.youtube.com/results?search_query={}",
+    "images": "https://duckduckgo.com/?q={}&iax=images&ia=images",
+    "maps": "https://www.google.com/maps/search/{}",
+    "wikipedia": "https://en.wikipedia.org/w/index.php?search={}",
+    "amazon": "https://www.amazon.com/s?k={}",
+    "reddit": "https://www.reddit.com/search/?q={}",
+    "github": "https://github.com/search?q={}",
+    "twitch": "https://www.twitch.tv/search?term={}",
+    "spotify": "https://open.spotify.com/search/{}",
+}
+# "open X" for things that are websites, not apps.
+SITES = {
+    "youtube": "https://www.youtube.com", "twitch": "https://www.twitch.tv",
+    "github": "https://github.com", "gmail": "https://mail.google.com",
+    "email": "https://mail.google.com", "reddit": "https://www.reddit.com",
+    "amazon": "https://www.amazon.com", "maps": "https://www.google.com/maps",
+    "google drive": "https://drive.google.com",
+    "google docs": "https://docs.google.com",
+    "chat gpt": "https://chatgpt.com", "claude": "https://claude.ai",
+    "netflix": "https://www.netflix.com",
+}
+SITES.update({k.lower(): v for k, v in (settings.section("sites") or {}).items()})
+MAIN_MONITOR = settings.section("monitors").get("main") or ""   # "the main monitor"
+NEW_BROWSER_WINDOW = tuple(settings.section("browser_new_window")
+                           or ("firefox", "--new-window"))   # for "... on my right monitor"
+
+# "switch to headphones": spoken word -> a piece of the sink's name
+AUDIO_KEYS = {clean_key.lower(): part for clean_key, part in
+              (settings.section("audio_outputs") or {}).items()}
+NUMBER_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve "
+    "thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty"
+    .split())}
+NUMBER_WORDS.update({"a": 1, "an": 1, "thirty": 30, "forty": 40,
+                     "forty five": 45, "fifty": 50, "sixty": 60, "ninety": 90,
+                     "half": 50, "to": 2, "too": 2, "for": 4})
+
+ACTIONS = {}
+
+
+class Sorry(Exception):
+    """An action couldn't be done; the message is shown to the user."""
+
+
+class Offline(Sorry):
+    """Private mode, and this needs a cloud AI: the answer is "private
+    mode's on", not another guess at a different action."""
+
+
+def action(description, **params):
+    """Register a function as something Delilah can do. A parameter whose
+    description starts with "optional" may be left out."""
+    def wrap(fn):
+        ACTIONS[fn.__name__] = {"fn": fn, "description": description,
+                                "params": params}
+        return fn
+    return wrap
+
+
+def sh(*cmd, wait=True):
+    """Run a program; its output (wait) or "" (started in the background).
+    A program that isn't installed gives "" too: the desktop-specific
+    actions then just do nothing instead of crashing her."""
+    try:
+        if wait:
+            return subprocess.run(cmd, capture_output=True, text=True).stdout
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except (FileNotFoundError, PermissionError) as e:
+        print("not available: %s (%s)" % (cmd[0], e), flush=True)
+    return ""
+
+
+def cue_sound():
+    """The "I'm listening" blip (settings "sounds": {"cue": PATH})."""
+    path = os.path.expanduser(settings.section("sounds").get("cue") or "")
+    if path and os.path.exists(path):
+        sh("paplay", path, wait=False)
+
+
+_hud_seen = {"at": 0.0, "up": False}
+
+
+def hud_shows_lines():
+    """The HUD is running and set to show her lines: then they don't also
+    pop up as notifications (settings "hud": {"notifications": true} keeps both)."""
+    hud = settings.load().get("hud") or {}
+    if not hud.get("on", True) or hud.get("notifications", False):
+        return False
+    if time.monotonic() - _hud_seen["at"] > 30:
+        _hud_seen.update(at=time.monotonic(), up=subprocess.run(
+            ["systemctl", "--user", "is-active", "--quiet", "delilah-hud.service"]).returncode == 0)
+    return _hud_seen["up"]
+
+
+def texts_shown():
+    """Are texts allowed on screen right now ("show my texts": mako's
+    show-texts mode, see README "Private texts")? Off by default. Without
+    mako there is no such mode, so this is False and her own HUD and
+    notifications keep the words of a text off the screen."""
+    return "show-texts" in sh("makoctl", "mode").split()
+
+
+def hide_texts(why):
+    """Back to hidden by itself (proactive.py: 15 min, lock, screens off;
+    delilah.py: a voice that isn't yours). Silent."""
+    if texts_shown():
+        sh("makoctl", "mode", "-r", "show-texts")
+        print("texts hidden again (%s)" % why, flush=True)
+
+
+# The words of a text she reads (or "what did I miss") are spoken but never
+# put on screen (HUD, Waybar, notification) unless texts_shown(): the next
+# notify() shows this instead. Set by answer_pending and missed().
+PRIVATE_SHOW = [None]
+
+
+def notify(title, body="", cue=False, aloud=True, say=None):
+    """Show a notification and say it (say= if given, else the title). Give
+    app "Delilah" no notification sound in your notification daemon (so
+    nothing talks over the voice); cue=True plays the cue sound (settings
+    "sounds") instead, as the "I'm listening" sign."""
+    on_screen = None                        # what the HUD/Waybar show instead of the words
+    if PRIVATE_SHOW[0] and not cue:
+        hidden, PRIVATE_SHOW[0] = PRIVATE_SHOW[0], None
+        if not texts_shown():
+            say = say or persona.say(title)
+            title, body, on_screen = persona.NAME, hidden, hidden
+    if not hud_shows_lines():
+        sh("notify-send", "-a", "Delilah", "-t", "6000" if say else "4000", "-h",
+           "string:x-canonical-private-synchronous:delilah", title, body)
+    if llm.NOTICE[0] and not cue and aloud:    # a brain fell back: say so once
+        gone, llm.NOTICE[0] = llm.NOTICE[0], None
+        voice.speak("%s isn't answering, so I'm on the local model." % (
+            "OpenAI" if gone in ("openai", "live") else gone))
+    if not cue:
+        status(said=on_screen or say or persona.say(title), said_at=time.time(), who=persona.NAME,
+               **({"heard": body.strip("“”")} if body.startswith("“") else {}))
+    if cue:
+        cue_sound()
+    elif aloud and not (say and say == SAID[0]):    # not said twice
+        voice.speak(say or persona.say(title))
+    SAID[0] = None
+
+
+# Replies the models write are spoken WHILE they are being written (a
+# sentence at a time) when STREAM is on; delilah.py turns it on for the
+# running service. SAID holds a reply that was already spoken that way, so
+# notify() shows it without saying it again.
+STREAM = False
+SAID = [None]
+
+
+def fetch(url, timeout=8):
+    """GET a web page (JSON APIs). Sends no personal details."""
+    req = urllib.request.Request(url, headers={"User-Agent": "voice-assistant/1.0"})
+    return urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8")
+
+
+def browse(url, ws=None):
+    """Open url in the browser; on workspace ws (a new window) if given."""
+    if ws is None:
+        launch("xdg-open", url)
+    else:
+        go_to(ws)
+        settle(ws)
+        launch(*NEW_BROWSER_WINDOW, url)
+
+
+def pulse():
+    """The "I heard you" sign: runs settings "commands": {"pulse": ...} if
+    you set one (flash the RGB lights, an animation...). Nothing otherwise."""
+    cmd = user_command("pulse")
+    if cmd:
+        sh(*cmd, wait=False)
+
+
+def hold_music():
+    """Pause what's playing so it isn't recorded. True if it was playing."""
+    if sh("playerctl", "status").strip() == "Playing":
+        sh("playerctl", "pause")
+        return True
+    return False
+
+
+def music_playing():
+    return sh("playerctl", "status").strip() == "Playing"
+
+
+def release_music(held):
+    if held:
+        sh("playerctl", "play")
+
+
+def number(word):
+    word = str(word).strip()
+    if word.isdigit():
+        return int(word)
+    if word in NUMBER_WORDS:
+        return NUMBER_WORDS[word]
+    raise Sorry("I didn't get the number in “%s”" % word)
+
+
+# --- Claude Code -------------------------------------------------------------
+
+DICTATION = queue.Queue()       # the listener records a long message for these
+FOLLOW_UP = threading.Event()
+# Set with FOLLOW_UP when she did NOT ask anything: she just stays with you
+# for a moment after any reply, in case you have more to say. (Skipped while
+# music is playing: pausing it to listen after every command would be worse.)
+FOLLOW_SOFT = threading.Event()
+ENDS_TALK = {"goodnight", "lock", "hush", "tell_claude", "my_voice", "live_mode"}   # nothing after these
+STOPWORDS = set("the a an and or but that this with have has had from your "
+                "about what when where which will would could should their "
+                "there then them they been being into just like some than "
+                "does did doing over also very much many more most because "
+                "remember forget tell told know note going want need".split())
+
+
+def key_words(text):
+    return {w for w in clean(text).split()
+            if len(w) >= 4 and w not in STOPWORDS}
+
+
+def _as_said(pattern):
+    """The words after the trigger, as heard (capitals kept)."""
+    m = re.search(pattern, RAW, re.I | re.S)
+    return re.sub(r"\s+", " ", m[1]).strip(" ,.!?") if m else ""
+
+
+DONE = threading.Event()        # the conversation just ended: delilah.py beeps
+CONFUSED = [0]                  # replies in a row she couldn't make sense of
+ENROLL = threading.Event()      # "learn my voice": delilah.py runs it
+ENROLL_OTHER = [None]           # ...or whose voice instead ("roommate"), as not-you
+
+
+# After "Claude has replied" she listens without her name so "read it"
+# works, but the user is usually answering Claude right then (dictating into
+# the terminal): until her name is said, only words about Claude's reply or a
+# stop are hers. (Without this she once heard a whole dictated prompt for Claude,
+# re-ran an old text request and said "I didn't quite catch that".)
+CLAUDE_ONLY = threading.Event()
+
+
+def stay(claude_only=False):
+    if claude_only:
+        CLAUDE_ONLY.set()
+    else:
+        CLAUDE_ONLY.clear()
+    FOLLOW_SOFT.set()
+    FOLLOW_UP.set()   # she asked something / is chatting: keep listening
+
+
+def about_claude(text):
+    """Is this about the reply Claude just gave ("read it", "what did it say")?"""
+    said = strip_filler(clean(text or ""))
+    if any(name == "read_claude" and re.search(pattern, said)
+           for pattern, name, _ in RULES):
+        return True
+    return bool(re.search(r"^(?:(?:yes|yeah|sure|ok(?:ay)?|go ahead and) )*"
+                          r"(?:read it|read that|read it out|read it to me|repeat it|"
+                          r"what did (?:it|he|they) say|whatd (?:it|he|they) say|"
+                          r"what does it say|summari[sz]e it|give me the gist)\b", said))
+RAW = ""                        # the sentence being handled, as it was heard
+CL = r"(?:claude|claud|cloud|clawed|clod|clawd)"
+
+
+CLAUDE_ASKED = [0.0]            # when she last sent Claude something: its
+                                # answer is told even with Claude heads-ups
+                                # off or on "long" (proactive.py tells it)
+
+
+THING = (r"(?:screen|window|page|error|errors|code|article|message|picture|"
+         r"image|photo|email|site|website|tab|video|thing|problem|question|"
+         r"chart|graph|text|one)")
+_HI = r"(?:high|higher|big|bigger|smart|smarter|strong|stronger|claude)"
+_LO = r"(?:normal|local|small|smaller|regular|low|lower|fast|faster|usual|default)"
+HIDDEN = {"chat", "brain", "switch_brain", "private_mode", "rename", "live_mode",
+          "use_skill", "save_skill", "recall", "about_me", "open_page", "my_voice", "text_person", "look", "heads_up", "side_by_side", "type_text",
+          "press_key", "minecraft_status", "add_event", "note_add", "note_list", "note_forget", "reminders"}               # actions the model is not offered
+
+
+# --- matching text to actions -----------------------------------------------
+
+def clean(text):
+    text = re.sub(r"[^a-z0-9% ]+", " ", text.lower().replace("'", ""))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def strip_filler(text):
+    again = True
+    while again:
+        again = False
+        for pat in (r"^(hey|ok|okay|yo|%s|please|uh|um) " % name_re(),
+                    r"^(can|could|would|will) you ", r"^i (want|need) you to ",
+                    r" (please|for me|now|thanks|thank you|%s)$" % name_re()):
+            new = re.sub(pat, "", text)
+            if new != text:
+                text, again = new, True
+    return text
+
+
+NUM = r"(\d+|[a-z]+(?: five)?)"
+OUT = ("(" + "|".join(re.escape(k).replace(r"\ ", " ?") + "s?" for k in sorted(AUDIO_KEYS, key=len, reverse=True)) + ")"
+       if AUDIO_KEYS else r"(?!x)x")      # never matches: no outputs set up
+
+# (pattern, action, function turning the match into the action's arguments)
+# Ending a conversation. Three ways, all end her listening (and beep):
+#   stop    "stop", "that's enough", "be quiet"...   -> silence, beep
+#   thanks  "thanks", "okay thank you"               -> "Anytime.", beep
+#   bye     "that's all", "I'm good", "never mind"   -> a short goodbye, beep
+_LEAD = (r"^(?:ok(?:ay)? |alright |all right |well |yeah |yep |no |nope |nah |"
+         r"cool |nice |great |perfect |awesome |got it |sweet |please |just |hey )*")
+END_STOP = _LEAD + (
+    r"(?:stop(?: talking| listening| it| that)?|(?:be )?quiet|shut up|shush|hush"
+    r"|cancel|enough|(?:thats|that is|thats quite) enough|thatll do"
+    r"|you can stop(?: listening| talking)?|stop listening to me|go away"
+    r"|leave me alone|zip it|silence)"
+    r"(?: now| please| already| thanks?| thank you| for now)*$")
+END_THANKS = _LEAD + (
+    r"(?:thanks?|thank you|thx|(?:i )?appreciate it)"
+    r"(?: so much| a lot| very much| man| dude)?"
+    r"(?: (?:thats|that is) (?:all|it)(?: i need(?:ed)?)?| im good| bye)?(?: for now)?$")
+END_BYE = _LEAD + (
+    r"(?:(?:good)?bye|bye bye|see (?:you|ya)(?: later)?|later"
+    r"|(?:thats|that is|thatll be) (?:all|it)(?: i need(?:ed)?)?"
+    r"|im done|were done|im good|all good|(?:im )?all set|talk to you later"
+    r"|nothing(?: else)?|no thanks?|no thank you|never ?mind)"
+    r"(?: for now| then| thanks?| thank you)*$")
+
+
+def is_stop(text):
+    """Do these words end the conversation? (Obeyed from any voice: being
+    told to stop by the wrong person costs nothing.)"""
+    return ended(text) is not None
+
+
+def ended(text):
+    """The end-of-conversation call these words mean, or None. Checked on
+    the words before filler is stripped ("cool, thanks" must keep "thanks")."""
+    said = re.sub(r"\b(?:hey )?(?:delilah|%s)\b" % name_re(), " ", clean(text or ""))
+    said = " ".join(said.split())
+    for pattern, call in ((END_STOP, ("hush", {})),
+                          (END_BYE, ("chat", {"kind": "bye"})),
+                          (END_THANKS, ("chat", {"kind": "thanks"}))):
+        if said and re.search(pattern, said):
+            return call
+    return None
+
+
+RULES = [
+    (END_STOP, "hush", lambda m: {}),
+    (r"^(?:what does|whats|what is|how does) (?:my|the) week(?: ahead)? (?:look|looking)(?: like)?$"
+     r"|^(?:whats|what is) (?:coming up|on|happening) (?:this|for the) week$|^(?:my|this) week$",
+     "week", lambda m: {}),
+    (r"^(?:check|read|go through) (?:my )?(?:e ?mails?|inbox|gmail)$|^(?:any|do i have any) (?:new )?e ?mails?$"
+     r"|^whats in my (?:inbox|e ?mail)$",
+     "email_digest", lambda m: {}),
+    (r"^(?:(show|unhide|reveal)|(hide)) (?:my |the )?(?:texts?|messages?|notifications?)(?: on (?:the )?screen)?$",
+     "show_texts", lambda m: {"state": "show" if m[1] else "hide"}),
+    (r"^(?:(?:turn on|switch to|switch into|go (?:in)?to|start|enable|use|im in|set|put "
+     r"(?:you|yourself) in) )?(?:the |a )?(gaming|game|gamer|focus|study|homework|quiet|"
+     r"silent|normal|regular) mode(?: on| please| now)?$"
+     r"|^(do not disturb|dnd)(?: on| mode| please)?$",
+     "set_mode", lambda m: {"mode": m[1] or m[2]}),
+    (r"^(?:(?:turn off|stop|exit|leave|end|disable) (?:the )?(?:gaming|game|focus|study|"
+     r"homework|quiet|silent) mode|(?:gaming|game|focus|study|quiet) mode off"
+     r"|(?:turn off |stop )?do not disturb(?: off)?|im done (?:gaming|playing))$",
+     "set_mode", lambda m: {"mode": "normal"}),
+    (r"^(?:what|which) mode (?:are you|am i|is (?:on|it))(?: in| on)?$|^are you in (?:gaming|focus|quiet) mode$",
+     "set_mode", lambda m: {"mode": "status"}),
+    (r"^(?:what did i miss|what have i missed|did i miss anything|anything i missed|"
+     r"catch me up|what did you hold(?: back)?)$",
+     "missed", lambda m: {}),
+
+    (r"^(?:turn |switch |put )?(?:on |off )?(?:the )?(?:live|realtime|real time|open ?ai|chat ?gpt|"
+     r"new voice|voice to voice)(?: voice)?(?: mode)? (on|off)$"
+     r"|^(?:turn|switch|go) (on|off|to|into) (?:the )?(?:live|realtime|real time|open ?ai|"
+     r"chat ?gpt|voice to voice)(?: voice)?(?: mode)?$"
+     r"|^(?:use|switch to|go to) (?:your |the )?(?:live|realtime|open ?ai|chat ?gpt|new) "
+     r"(?:voice|mode)$"
+     r"|^(?:go back to|switch back to|use) (?:your |the )?(?:normal|old|own|local|regular) "
+     r"(?:voice|mode)$",
+     "live_mode", lambda m: {"state": "off" if re.search(
+         r"\boff\b|normal|old|own|local|regular", m[0]) else "on"}),
+    (r"^(?:switch|change|go|swap|move)(?: over| back)? to (?:the |your |my )?(.+?)"
+     r"(?: brain| model)?$|^(?:use|think with) (?:the |your |my )?(.+?)(?: brain| model)?$",
+     "switch_brain", lambda m: {"which": m[1] or m[2]} if brain_named(m[1] or m[2]) else None),
+    (r"^(?:go|switch to|turn on|enter|use) (?:offline|private)(?: mode)?$"
+     r"|^(?:private|offline) mode(?: on)?$|^(?:turn on|switch on) (?:private|offline) mode$",
+     "private_mode", lambda m: {"state": "on"}),
+    (r"^(?:go|come|get) (?:back )?online$|^(?:private|offline) mode off$"
+     r"|^(?:turn|switch) off (?:private|offline) mode$|^leave (?:private|offline) mode$",
+     "private_mode", lambda m: {"state": "off"}),
+    (r"^(?:your name is(?: now)?|your new name is|(?:ill|im going to|i will|i wanna|i want to) "
+     r"call you|call yourself|change your name to|rename yourself(?: to)?|from now on "
+     r"(?:youre|you are)(?: called)?) ([a-z][a-z']+(?: [a-z][a-z']+)?)$",
+     "rename", lambda m: {"name": m[1]}),
+    (r"^(?:open|show|pull up|bring up|go to)(?: me)? (?:your |the )?(?:delilah|settings|own settings|"
+     r"page|control panel|dashboard|panel)(?: page| settings| panel)?$"
+     r"|^(?:open|show|pull up|bring up)(?: me)? your (skills|brains|history|memory)(?: page)?$",
+     "open_page", lambda m: {"tab": m[1] or ""}),
+    (END_THANKS, "chat", lambda m: {"kind": "thanks"}),
+    (END_BYE, "chat", lambda m: {"kind": "bye"}),
+    # texting someone ("message Claude ..." is the Claude Code hand-off, further down)
+    (r"^(?:send (?:a )?(?:text|message) to|shoot (?:a text to )?|text|message) "
+     r"(?!(?:to )?" + CL + r"\b)(?!me\b)(?!editor)(.+)$", "text_person", lambda m: {"words": m[1]}),
+    # "ask Sam what she's doing" / "tell Alex I'm on my way": a text too,
+    # but only when that first word is somebody in the phone's contacts
+    (r"^ask (\w+) (.+)$", "text_person",
+     lambda m: {"words": "%s asking %s" % (m[1], m[2])} if contact_name(m[1]) else None),
+    (r"^(?:tell|let) (\w+) (?:know )?(.+)$", "text_person",
+     lambda m: {"words": "%s %s%s" % (m[1], "" if re.match(r"(?:to|that) ", m[2]) else "that ", m[2])}
+     if contact_name(m[1]) else None),
+    (r"^(?:thanks?(?: you)?(?: so much| a lot)?|cheers|appreciate it)$", "chat",
+     lambda m: {"kind": "thanks"}),
+    (r"^(?:hello|hi|hey|whats up|sup|yo)(?: there)?$", "chat",
+     lambda m: {"kind": "hello"}),
+    (r"^how are you(?: doing| today)?$|^hows it going$|^how you doing$", "chat",
+     lambda m: {"kind": "how are you"}),
+    (r"^(?:who|what) are you$|^whats your name$|^introduce yourself$", "chat",
+     lambda m: {"kind": "who are you"}),
+    (r"^what can you do$|^what do you do$|^help$", "chat",
+     lambda m: {"kind": "what can you do"}),
+    (r"^(?:good (?:job|girl|work)|nice(?: one| job)?|well done|perfect)$", "chat",
+     lambda m: {"kind": "good job"}),
+    (r"^(?:sorry|my bad|oops)$", "chat", lambda m: {"kind": "sorry"}),
+    (r"^(?:learn|recogni[sz]e|remember|train(?: on| to| for)?|enroll|set ?up|"
+     r"re ?learn|get to know)(?: to recogni[sz]e)? my voice(?: again| more| some more| better)?$",
+     "my_voice", lambda m: {"do": "learn"}),
+    (r"^(?:lets |can we |i want to )?(?:do |start |run )?(?:some |a bit of )?(?:more )?"
+     r"voice training(?: again| now)?$|^train (?:me|my voice)(?: again| more| some more)?$",
+     "my_voice", lambda m: {"do": "learn"}),
+    (r"^forget my voice$", "my_voice", lambda m: {"do": "forget"}),
+    # someone she keeps taking for the user: taught as a voice that is NOT them
+    (r"^(?:learn|recogni[sz]e|remember|train(?: on)?|get to know) (?:my |the )?"
+     r"(sister|brother|mom|mum|mother|dad|father|friend|girlfriend|roommate|guest)s? voice$",
+     "my_voice", lambda m: {"do": "other " + m[1]}),
+    (r"^(?:dont|do not|stop|never) (?:listen(?:ing)?|respond(?:ing)?|answer(?:ing)?) to my "
+     r"(sister|brother|mom|mum|mother|dad|father|friend|girlfriend|roommate)$",
+     "my_voice", lambda m: {"do": "other " + m[1]}),
+    (r"^forget (?:the |all )?(?:other|others|everyone elses|my (?:sister|brother|mom|dad|friend)s?) voices?$",
+     "my_voice", lambda m: {"do": "forget others"}),
+    (r"^(?:only |just )+(?:listen|respond|answer) to (?:me|my voice)$"
+     r"|^(?:listen|respond|answer) (?:only|just) to (?:me|my voice)$",
+     "my_voice", lambda m: {"do": "me"}),
+    (r"^(?:listen|respond|answer) to (?:everyone|everybody|anyone|anybody)$",
+     "my_voice", lambda m: {"do": "everyone"}),
+    (r"^(?:do you (?:know|recogni[sz]e) my voice|who are you listening to)$",
+     "my_voice", lambda m: {"do": "status"}),
+    (r"^(?:stop|dont|quit|no more) (?:telling|tell|warning|warn|reminding|remind|"
+     r"announcing|announce)(?: me)?(?: about| when| of)? (?:my |the )?"
+     r"(downloads?|calendar|events?|claude(?: code)?)\b.*$",
+     "heads_up", lambda m: {"what": m[1], "state": "off"}),
+    (r"^(?:start |go back to )?(?:telling|tell|warning|warn|reminding|remind|"
+     r"announcing|announce)(?: me)?(?: about| when| of) (?:my |the )?"
+     r"(downloads?|calendar|events?|claude(?: code)?)\b.*$",
+     "heads_up", lambda m: {"what": m[1], "state": "on"}),
+    (r"^type(?: out| in| this)? (.+?)(?: (?:in|into) (?:the |my )?(?:terminal|window|box|"
+     r"chat|search bar|there|here))?$", "type_text",
+     lambda m: {"text": m[1]}),
+    (r"^(?:press|hit) (enter|return|tab|escape|space|backspace)$", "press_key",
+     lambda m: {"key": m[1]}),
+    (r"^(?:put|add|schedule|create|make|set) (?!a timer)(.+ (?:to|on|in|into) "
+     r"(?:my |the )?calendar.*|(?:an? |a new )?(?:event|appointment|reminder on "
+     r"my calendar) .+)$", "add_event", lambda m: {"what": m[1]}),
+    (r"^(?:is|are|whos|who is) (?:anyone|anybody|someone|the|my)?.*\b(?:on|in|up|"
+     r"running|online|playing)\b.*\bminecraft\b.*$"
+     r"|^(?:minecraft|mc)(?: server)? status$"
+     r"|^(?:whos|who is) (?:on|playing)(?: on)? (?:the )?(?:minecraft|mc)(?: server)?$"
+     r"|^is (?:the |my )?(?:minecraft|mc)(?: server)?s? (?:up|on|online|running)$",
+     "minecraft_status", lambda m: {}),
+    (r"^(?:(?:take a )?look at|check|see|read|explain|summari[sz]e|describe|"
+     r"translate|help me with|what do you think of|tell me about|fix)"
+     r"(?: me)? (?:my|the|this|that|whats on (?:my|the)) %s\b.*$"
+     r"|^(?:what is|whats|what does|what are|who is|whos|why is|hows|how do i "
+     r"(?:fix|solve|do|answer)|can you see|do you see|what am i) .*"
+     r"\b(?:on (?:my|the|this) screen|(?:this|that) %s|this|looking at|"
+     r"(?:my|the) screen|wrong here|this (?:say|mean)|here)$"
+     r"|^(?:help me with this|what does this (?:say|mean)|whats this|"
+     r"what is this|whats wrong(?: here| with this)?|explain this|"
+     r"summari[sz]e this|read this(?: to me)?|what am i looking at|"
+     r"look at this|can you see (?:this|my screen)|translate this)$" % (THING, THING),
+     "look", lambda m: {}),
+    (r"^(?:remember|dont forget|do not forget|make a note|note|take a note|"
+     r"keep in mind)(?: that| this)? (?!my voice)(.+)$",
+     "note_add", lambda m: {"text": m[1]}),
+    (r"^(?:what do you remember|what did i (?:tell|ask) you(?: to remember)?|"
+     r"read (?:me )?my notes|what are my notes|what do you know)"
+     r"(?: about (.+))?$", "note_list", lambda m: {"about": m[1] or ""}),
+
+    (r"^(?:what are|whats|read(?: me)?|check|list|show me) (?:my |the )?reminders?"
+     r"(?: about (.+))?$|^(?:do i have|have i got|are there) any reminders?(?: about (.+))?$",
+     "reminders", lambda m: {"about": m[1] or m[2] or ""}),
+    (r"^forget (?:that |about |the |what i said about )*(?!my voice)(.+)$",
+     "note_forget", lambda m: {"about": m[1]}),
+    (r"^(?:change|switch|set|pick)d? (?:my |the |a )?(?:new )?theme$",
+     "theme", lambda m: {}),
+    (r"^(?:im|i am|i feel|im feeling|i had|ive had|ive been|today was|that was)"
+     r" (?:so |really |kind of |kinda |pretty |very |a bit |just |such )*"
+     r"(?:bored|tired|sad|happy|stressed|sick|hungry|exhausted|lonely|annoyed"
+     r"|mad|upset|good|fine|okay|great|a (?:long|rough|bad|good|great) day)\b",
+     "chat", lambda m: {"kind": "talk"}),
+    (r"^(?:(?:good)?bye|see you(?: later)?|later|thats all|thats it"
+     r"|im done|were done|talk to you later|nothing|no thanks?"
+     r"|never ?mind)(?: for now| then)?$",
+     "chat", lambda m: {"kind": "bye"}),
+    (r"^good morning$|^morning$|^(?:whats|give me) (?:my|the) (?:morning )?"
+     r"(?:rundown|briefing|brief|update)$", "good_morning", lambda m: {}),
+    (r"^(?:(?:switch|change|go|turn|swap)(?: back| over)? (?:to|into|on) |use |"
+     r"turn on |enable )?(?:the |your |my )?%s(?: ?er)?(?: up)? "
+     r"(?:model|mode|brain|ai)(?: on| please)?$" % _HI,
+     "brain", lambda m: {"mode": "high"}),
+    (r"^(?:(?:switch|change|go|turn|swap)(?: back| over)?(?: (?:to|into|on) "
+     r"(?:the |your |my )?%s (?:model|mode|brain|ai))?|use (?:the |your |my )?%s "
+     r"(?:model|mode|brain|ai)|%s mode|(?:turn off |disable )(?:the |your )?%s "
+     r"(?:model|mode|brain)|%s (?:model|mode|brain) off)$" % (_LO, _LO, _LO, _HI, _HI),
+     "brain", lambda m: None if clean(m[0]) in ("switch", "change", "go", "turn",
+                                                 "swap") else {"mode": "normal"}),
+    (r"^(?:which|what) (?:model|mode|brain) (?:are you|you)(?: using| on| in)?$",
+     "brain", lambda m: {"mode": "status"}),
+    (r"^(?:ask|use|try|check with) (?:the |a |your )?(?:big|bigger|smart|smarter"
+     r"|higher|better|stronger)(?: up)? (?:model|one|brain|ai)\b"
+     r"(?: about| to| for| if| that)? ?(.*)$"
+     r"|^think (?:harder|more|again)(?: about)? ?(.*)$",
+     "ask_higher_model", lambda m: {"question": m[1] or m[2] or ""}),
+    (r"^(?:restart|reopen|relaunch|reboot) (.+)$", "restart_app",
+     lambda m: {"app": m[1]}),
+    (r"^(good ?night|bed ?time|time for bed|im going to (bed|sleep))$",
+     "goodnight", lambda m: {}),
+    (r"\blights? (on|off)\b|\b(?:turn|switch) (on|off) (?:the |my )?lights?\b",
+     "lights", lambda m: {"state": m[1] or m[2]}),
+    (r"^(?:(?:switch|change|put|move|set|play|use)\w*\b.*)?\b" + OUT + r"$",
+     "audio_output", lambda m: {"output": m[1]}),
+    (r"^(unmute|mute)\b", "volume", lambda m: {"change": m[1]}),
+    (r"\bvolume (?:to |at )?(\d+)", "volume", lambda m: {"change": m[1]}),
+    (r"\b(?:volume|turn it|turn (?:the )?(?:volume|sound|music)) (up|down)\b"
+     r"|\bturn (up|down) the (?:volume|sound|music)\b",
+     "volume", lambda m: {"change": m[1] or m[2]}),
+    (r"^(louder|quieter)$", "volume",
+     lambda m: {"change": "up" if m[1] == "louder" else "down"}),
+    (r"^(?:pause(?: the| my)?(?: music| song| video| it)?"
+     r"|stop(?: the| my)? (?:music|song|video))$",
+     "media", lambda m: {"do": "pause"}),
+    (r"^(?:play|resume|unpause)(?: the| my)?(?: music| song| video| it)?$",
+     "media", lambda m: {"do": "play"}),
+    (r"^(?:next|skip)(?: this| the)?(?: song| track| one)?$",
+     "media", lambda m: {"do": "next"}),
+    (r"^(?:previous|last|go back(?: a| one)?)(?: song| track)?$",
+     "media", lambda m: {"do": "previous"}),
+    (r"^(?:(?:switch|change|set)(?: the)? )?theme (?:to )?([a-z-]+)$",
+     "theme", lambda m: {"name": m[1]}),
+    (r"^(?:switch to |change to |use )?(?:the )?([a-z-]+) theme$",
+     "theme", lambda m: {"name": m[1]}),
+    (r"^(?:(?:go|switch|move) to )?workspace " + NUM + "$",
+     "workspace", lambda m: {"number_": m[1]}),
+    (r"\bscreenshot\b", "screenshot", lambda m: {}),
+    (r"\btimer (?:for )?" + NUM + r" (second|minute|hour)s?\b"
+     r"|\b" + NUM + r" (second|minute|hour)s? timer\b",
+     "timer", lambda m: {"amount": m[1] or m[3], "unit": m[2] or m[4]}),
+    (r"\bmy grades?\b|\bgrades? in\b|\bhow are my classes\b", "grades",
+     lambda m: {}),
+    (r"\bhomework\b|\bassignments?\b|\b(?:whats|what is|anything) due\b"
+     r"|\bmissing work\b|\bwhat should i work on\b|\bschool ?work\b",
+     "homework", lambda m: {}),
+    (r"\bmy (?:calendar|schedule|day)\b|\b(?:whats|what is|anything|what do i"
+     r" have)(?: going)? (?:on|happening|planned)(?: for)? (?:today|tonight"
+     r"|tomorrow|this (?:morning|afternoon|evening)|(?:on )?\w+day)\b"
+     r"|\bwhat do i have (?:today|tomorrow|on \w+day)\b",
+     "schedule", lambda m: {"day": m.string}),
+    (r"\bwhat time\b|\bthe time\b|\bwhats the date\b|\bwhat day is it\b",
+     "time_now", lambda m: {}),
+    (r"\bweather\b|\bforecast\b|\b(?:is it|will it) (?:going to )?(?:rain|snow)"
+     r"|\bhow (?:hot|cold|warm) is it\b|\btemperature outside\b",
+     "weather", lambda m: {"day": "tomorrow" if "tomorrow" in m.string
+                           else "today"}),
+    (r"\b(?:gpu|cpu|pc|computer)\b.*\b(?:temp|temperature|status|usage|doing|hot)"
+     r"|\bhows (?:the |my )?(?:pc|computer)\b|\b(?:pc|system) status\b",
+     "pc_status", lambda m: {}),
+    (r"^(?:whats|what is|calculate|how much is) ([\d.,]+) "
+     r"(plus|minus|times|x|divided by|over|percent of) ([\d.,]+)$",
+     "calculate", lambda m: {"a": m[1], "op": m[2], "b": m[3]}),
+    (r"^(?:lock|lock (?:the |my )?(?:screen|pc|computer))$", "lock",
+     lambda m: {}),
+    (r"^(?:make (?:it|this) |go )?full ?screen$", "window",
+     lambda m: {"do": "fullscreen"}),
+    (r"^close (?:this|that|the window|this window)$", "window",
+     lambda m: {"do": "close"}),
+    (r"^(?:tell|ask|message|prompt|text|reply to|respond to|answer|say to) "
+     + CL + r"s?(?: code)?(?: to| that)? ?(.*)$",
+     "tell_claude", lambda m: {"message": m[1]}),
+    (r"\b(?:summar\w+|sum up|recap|gist|short version)\b.*\b(?:" + CL
+     + r"s?|message|reply|response|answer|prompt)\b"
+     r"|\b" + CL + r"s?\b.*\b(?:summar\w+|recap|gist)\b"
+     r"|^what did " + CL + r" (?:just )?say\b"
+     r"|^whats " + CL + r"s? (?:saying|answer|reply)$",
+     "read_claude", lambda m: {"how": "summary"}),
+    (r"^(?:read|read out|read me|read back|repeat)\b.*\b(?:" + CL
+     + r"s?|message|reply|response|answer|prompt)\b|^read it(?: out| to me)?$"
+     r"|\bwhat(?:s| is| was) " + CL + r"s? (?:last|latest)\b",
+     "read_claude", lambda m: {"how": "full"}),
+    (r"^(?:stop talking|be quiet|quiet|shut up|cancel|stop)$",
+     "hush", lambda m: {}),
+    (r"^(?:find|search for|look for|where is|wheres) (?:my |the |a )?"
+     r"(?:file|folder|document)s? (?:called |named )?(.+)$"
+     r"|^search (?:my )?(?:files|computer|pc) for (.+)$",
+     "find_file", lambda m: {"name": m[1] or m[2]}),
+    (r"^(?:search|look) (?:on |up on |in )?(?:the )?(" + "|".join(SEARCH)
+     + r"|google|google maps|pictures|wiki|internet) for (.+)$",
+     "web_search", lambda m: {"site": m[1], "query": m[2]}),
+    (r"^(?:search for|search|look up|google|find) (.+) (?:on|in) (?:the )?("
+     + "|".join(k for k in SEARCH if k != "web") + r"|google maps|wiki)$",
+     "web_search", lambda m: {"site": m[2], "query": m[1]}),
+    (r"^(?:who is|who was|whos|tell me about|look up|wikipedia) (.+)$",
+     "look_up", lambda m: {"topic": m[1]}),
+    (r"^(?:search(?: the web| online| the internet| google)?(?: for)?|google"
+     r"|duckduckgo|find me) (.+)$",
+     "web_search", lambda m: {"query": m[1], "site": "web"}),
+    (r"^(?:go|switch|look|focus|jump)(?: over)?$", "go_to_place",
+     lambda m: {}),
+    # only short targets ("move discord", "put this"); a longer sentence
+    # is something else and is left for the model
+    (r"^(?:move|send|put|drag|bring|take) (.+?)(?: back| over)*$",
+     "move_window",
+     lambda m: {"app": m[1]} if len(m[1].split()) <= 3 else None),
+    (r"^(?:close|quit|exit|kill)(?: out of)? (.+)$",
+     "close_app", lambda m: {"app": m[1]}),
+    (r"^(?:open|launch|start|run|pull up|bring up|boot up|fire up)(?: up)? (.+)$",
+     "open_app", lambda m: {"app": m[1]}),
+    # Complaints that mean an action. The model usually gets these, but not
+    # every time (the same phrase flipped between runs), so they are fixed.
+    (r"^(?:its |it is |thats |that is |this is |the (?:room|lights?) (?:is|are) )?"
+     r"(?:way |so |really |a bit |kind of |kinda )*too bright(?: in here)?$",
+     "lights", lambda m: {"state": "off"}),
+    (r"^(?:its |it is |thats |that is |this is )?(?:way |so |really |a bit )*"
+     r"too dark(?: in here)?$", "lights", lambda m: {"state": "on"}),
+    (r"^(?:its |it is |thats |that is |this is )?(?:way |so |really |a bit )*"
+     r"too loud$|^my ears hurt$", "volume", lambda m: {"change": "down"}),
+    (r"^(?:its |it is |thats |that is |this is )?(?:way |so |really |a bit )*"
+     r"too quiet$|^i (?:cant|cannot|can barely|can hardly) hear (?:this|that|it|"
+     r"anything)$", "volume", lambda m: {"change": "up"}),
+]
+
+
+# A place on the end (or start) of a command: "... on my right monitor",
+# "... to workspace 3".
+PLACE = (r"(?:on|to|onto|in|into|over to|over on)(?: to)? (?:my |the )?"
+         r"(?:((?:left|right|other|second|main|first|primary|big|side)"
+         r"(?: hand)?(?: side)?(?: monitor| screen| display| one)?)"
+         r"|(workspace (?:\d+|[a-z]+)))")
+NEEDS_PLACE = {"move_window", "go_to_place"}
+QUERYISH = {"web_search", "look_up", "find_file", "tell_claude", "look",
+            "type_text", "add_event", "text_person",
+            "note_add", "note_list", "note_forget",
+            "ask_higher_model"}   # free text: don't cut it up
+SPLIT = r"\s+(?:and then|and also|then|and)\s+"
+CARRY = r"^(open up|open|launch|start|pull up|bring up|close|quit)\b"
+
+
+def take_place(text):
+    """("open youtube on my right monitor") -> ("open youtube", "right monitor")"""
+    m = re.search(r"\s*\b" + PLACE + r"$", text)
+    if m and m.start() > 0:
+        return text[:m.start()].strip(), (m[1] or m[2])
+    m = re.match(PLACE + r",? ", text)
+    if m:
+        return text[m.end():].strip(), (m[1] or m[2])
+    return text, None
+
+
+def match_one(text):
+    """One command -> (action, args), or None."""
+    rest, place = take_place(text)
+    tries = [(rest, place), (text, None)] if place else [(text, None)]
+    for candidate, where in tries:
+        for pattern, name, args in RULES:
+            m = re.search(pattern, candidate)
+            if not m:
+                continue
+            if name in NEEDS_PLACE and not where:
+                continue
+            found = args(m)
+            if found is None:
+                continue
+            if where:
+                if "where" not in ACTIONS[name]["params"]:
+                    break                   # try again with the words left in
+                if name in QUERYISH and not re.search(
+                        r"monitor|screen|display|workspace", where):
+                    break                   # "...to the other side" is a query
+                found["where"] = where
+            return name, found
+    return None
+
+
+def can_open(call):
+    """False for an open/close/restart of something that isn't an app or a
+    known site: then the sentence wasn't what the rule took it for."""
+    name, args = call
+    if name not in ("open_app", "close_app", "restart_app"):
+        return True
+    site = re.sub(r"^(the|my) | (website|site|page)$|\.com$", "",
+                  clean(args["app"]))
+    try:
+        find_app(args["app"])
+    except Sorry:
+        return name == "open_app" and site in SITES
+    return True
+
+
+def match(text):
+    """What was said -> a list of (action, args), or None if no rule fits.
+    "open amazon and firefox" and "lights off and open steam" give two."""
+    if ended(text):
+        return [ended(text)]
+    text = strip_filler(clean(text))
+    # Whisper hears "close" as "Claude" before an app name ("Claude Steam")
+    m = re.match(r"^(?:claude|clawed|clod)s? (\w+(?: \w+)?)$", text)
+    if m and (m[1] in APP_ALIASES or m[1].rstrip("s") in APP_ALIASES):
+        return [("close_app", {"app": m[1]})]
+    m = re.match(r"^(?:close|quit|exit) (.+?) and (?:then )?(?:re)?open it"
+                 r"(?: back)?(?: up)?(?: again)?$", text)
+    if m:
+        return [("restart_app", {"app": m[1]})]
+    m = re.match(r"^(?:swap|switch|flip) (.+?) (?:and|with) (.+?)"
+                 r"(?: around| over)?$", text)
+    if m and "theme" not in text:
+        return [("swap_windows", {"first": m[1], "second": m[2]})]
+    m = re.match(r"^(?:put|place|move|snap|tile|show|open|set) (.+?) (?:and|next to|"
+                 r"beside|with) (.+?) (?:side by side|next to each other|"
+                 r"together)$|^(?:put|place|move|snap) (.+?) (?:next to|beside|"
+                 r"alongside) (.+)$|^(.+?) and (.+?) side by side$", text)
+    if m:
+        a, b = [g for g in m.groups() if g][:2]
+        return [("side_by_side", {"first": b if m[3] else a,
+                                  "second": a if m[3] else b})]
+    whole = match_one(text)
+    if whole and whole[0] in ("type_text", "add_event", "text_person"):
+        return [whole]                      # never split what's being typed
+    parts = re.split(SPLIT, text)
+    if len(parts) > 1:
+        calls, verb = [], re.match(CARRY, parts[0])
+        for i, part in enumerate(parts):
+            call = match_one(part)
+            if (call is None or not can_open(call)) and verb and i:
+                call = match_one(verb[1] + " " + part)   # "...and firefox"
+            if (call is None or not can_open(call)
+                    or (i == 0 and call[0] in QUERYISH)):
+                calls = None
+                break
+            calls.append(call)
+        if calls:
+            # "open youtube and discord on the right monitor": both go there
+            last = calls[-1][1].get("where")
+            if last and len({name for name, _ in calls}) == 1:
+                for _, args in calls:
+                    args.setdefault("where", last)
+            return calls
+    one = match_one(text)
+    return [one] if one else None
+
+
+HISTORY = collections.deque(maxlen=3)       # (what was said, what was done)
+
+# The running conversation, as chat turns, so she can hold one: what you
+# said and what she said back (or did). Forgotten after CONVO_KEEP seconds
+# of silence, or when you say goodbye.
+CONVO = collections.deque(maxlen=24)
+CONVO_KEEP = 300
+_convo_at = 0.0
+
+
+def convo():
+    if time.monotonic() - _convo_at > CONVO_KEEP:
+        CONVO.clear()
+    return list(CONVO)
+
+
+HEARD = []                      # callbacks(role, text): memory.py listens here
+TEXT_SENT = threading.Event()   # a text just went out: end the conversation
+END_AFTER = threading.Event()   # "not now" to a heads-up offer: same
+STATUS = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "delilah-status.json")
+
+
+_status = {}
+_status_lock = threading.Lock()
+SERVICE = [False]               # delilah.py run() sets it: a mic is there to hear a reply
+
+
+def status(state=None, who=None, **more):
+    """For the Waybar chip and the HUD (hud.py): state (idle / listening /
+    thinking / live), who, speaking (her voice is playing right now), and
+    the last thing said and heard (said, said_at, heard)."""
+    with _status_lock:
+        if state:
+            _status.update(state=state, at=time.time())
+        if who or state == "listening" or "who" not in _status:
+            _status["who"] = who or persona.NAME
+        _status.update(more)
+        _status["brain"] = settings.load()["brain"]
+        _status["private"] = bool(settings.load().get("private"))
+        tmp = "%s.%d.tmp" % (STATUS, os.getpid())
+        try:
+            with open(tmp, "w") as f:
+                json.dump(_status, f)
+            os.replace(tmp, STATUS)
+        except OSError:
+            pass
+
+
+def remember(you, she):
+    global _convo_at
+    convo()                                 # drops a stale conversation first
+    CONVO.append({"role": "user", "content": you})
+    CONVO.append({"role": "assistant", "content": she})
+    _convo_at = time.monotonic()
+    for hear in HEARD:
+        hear("user", you)
+        hear("assistant", she)
+
+
+def ask_model(text, follow=False):
+    """Let the local model decide. Returns (list of (action, args), reply):
+    the calls it wants made, or a one-line spoken answer. follow: the user
+    is answering something she just said, not starting a new request."""
+    tools = [{"type": "function", "function": {
+        "name": name, "description": a["description"],
+        "parameters": {
+            "type": "object",
+            "required": [k for k, v in a["params"].items()
+                         if not v.startswith("optional")],
+            "properties": {k: {"type": "string", "description": v}
+                           for k, v in a["params"].items()}}}}
+        for name, a in ACTIONS.items()
+        if name not in HIDDEN and name not in not_set_up()
+        and not (follow and name in NOT_IN_REPLY)]
+    system = (
+        "You are " + persona.NAME + ", a voice assistant on a Linux PC with two monitors "
+        "(left and right). The user's words come from speech recognition and "
+        "may be slightly misheard.\n"
+        "- If tools fit what they want, call them and write NOTHING else: "
+        "no confirmation, no commentary.\n"
+        "- Several requests in one sentence: call one tool for each.\n"
+        "- A place ('on the left screen', 'workspace 3') goes in the tool's "
+        "'where' argument, not in a separate call.\n"
+        "- 'bright', 'dark', 'RGB' are about the lights tool; 'loud', "
+        "'quiet', 'hear' are about volume.\n"
+        "- Finding things online, including shops and places, is "
+        "web_search (site 'maps' for places).\n"
+        "- Only call a tool when they are clearly asking for that action "
+        "or that information. If no tool fits (a general question, small "
+        "talk, a joke, asking your opinion), reply with exactly the one "
+        "word CHAT.\n"
+        "- If the words make no sense (speech recognition garbled them), "
+        "reply with exactly the one word UNCLEAR. Don't guess.\n"
+        "Examples: 'start steam over on the right' -> open_app(app=steam, "
+        "where=right monitor). 'too many lights on' -> lights(state=off). "
+        "'bring up maps and mute it' -> open_app(app=maps) and "
+        "volume(change=mute).\n"
+        "Apps: %s.\nWebsites: %s." % (
+            ", ".join(sorted(APP_ALIASES)), ", ".join(sorted(SITES))))
+    if HISTORY:
+        system += "\nThe last things the user asked, oldest first:\n" + "\n".join(
+            "- “%s” (%s)" % turn for turn in HISTORY)
+    so_far = convo() if follow else []
+    if so_far:
+        system += (
+            "\nThis is a reply in the conversation shown below. Decide "
+            "what the user wants NOW:\n"
+            "- If the reply, together with what you last said, asks for or "
+            "agrees to an action you have a tool for (they answer your "
+            "question about a task, say yes to something you offered to do, "
+            "or give the missing detail), call that tool, filling in the "
+            "details from the conversation.\n"
+            "- If they are just talking (their day, feelings, opinions, yes "
+            "or no to a question that wasn't an offer to do something), "
+            "reply CHAT.\n"
+            "- Never call a tool merely because homework, music, games or "
+            "another topic is mentioned.\n"
+            "- If you asked what kind of music or which song and they name "
+            "one, that is web_search on youtube for it, not media.")
+    messages = ([{"role": "system", "content": system}] + so_far
+                + [{"role": "user", "content": text}])
+    body = {"model": MODEL, "stream": False, "think": False, "tools": tools,
+            "options": {"temperature": 0, "num_ctx": NUM_CTX},
+            "messages": messages}
+    msg = llm.chat(body, 60)["message"]
+    calls = []
+    for call in msg.get("tool_calls") or []:
+        fn = call["function"]
+        if fn["name"] in ACTIONS:
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                args = json.loads(args)
+            wanted = ACTIONS[fn["name"]]["params"]
+            calls.append((fn["name"], {
+                k: str(v) for k, v in args.items()
+                if k in wanted and v not in (None, "", "null", "none")}))
+    if calls:
+        return calls, ""
+    said = (msg.get("content") or "").strip()
+    if said.strip(" .!").upper() == "UNCLEAR" and not follow:
+        # a clear question isn't garbled just because no tool fits it
+        if not (len(clean(text).split()) >= 4 and (
+                "?" in text or re.match(
+                    r"(?:what|whats|who|whos|where|when|why|how|which|is|are|"
+                    r"do|does|did|can|could|should|would|will)\b", clean(text)))):
+            return [], "UNCLEAR"
+    return [], converse(text)
+
+
+COMMAND_START = re.compile(
+    r"^(?:(?:can|could|would|will) you |please |hey |ok(?:ay)? |and |now |then )*"
+    r"(?:open|launch|start|close|quit|restart|search|google|look up|find|"
+    r"dont tell|tell me about|type|press|hit|add|schedule|is anyone|whos on|who is on|"
+    r"look at|whats this|what is this|whats on my screen|explain this|"
+    r"summari[sz]e this|read this|help me with this|whats wrong|"
+    r"remember|dont forget|make a note|note that|forget|what do you remember|"
+    r"learn my voice|forget my voice|only listen|just listen|listen to|"
+    r"which model|what model|which mode|what mode|normal mode|high mode|"
+    r"use|go back|change|pick|choose|show|pull up|bring up|remind|minimi[sz]e|maximi[sz]e|"
+    r"fullscreen|"
+    r"play|pause|resume|skip|next|previous|stop|mute|unmute|volume|turn|set|"
+    r"switch|swap|move|put|send|go to|lock|tell|ask|message|text|shoot|prompt|read|"
+    r"summari[sz]e|take a screenshot|screenshot|theme|lights?|good ?night|"
+    r"bye|goodbye|thats all|never ?mind|what time|whats the weather)\b")
+
+
+NOT_IN_REPLY = {"hush", "good_morning", "read_claude"}   # mis-fired on "yeah"
+
+# A request the local model can't handle goes, if you say yes, to a bigger
+# model: Claude, through the Claude Code login already on this PC (no API
+# key). It gets the question and web search, nothing else: no files, no
+# commands.
+HIGHER_MODEL = "haiku"          # or "sonnet": smarter, a few seconds slower
+HIGHER_DIR = HOME + "/.local/share/delilah/ask"   # empty folder it runs in
+PENDING = {}                    # an offer she made and is waiting on
+
+
+# High mode: "switch to the high model". Until "switch back", everything she
+# says herself comes from the bigger model (still as Delilah); picking
+# which action to run stays with the local model, and plain commands with
+# the rules. Kept in a file so it survives a restart.
+HIGH_FILE = HOME + "/.config/delilah/high"
+
+
+def offline():
+    """Private mode: nothing said goes to a cloud AI (no Claude lookups, no
+    screen reading, no high mode, and only a brain on this network).
+    Explicit "tell Claude ..." still works: that is the user sending it, by
+    name."""
+    return bool(settings.get("private"))
+
+
+def realtime_brain():
+    """The brain set is OpenAI's live voice (realtime.py runs those turns)."""
+    return settings.brain().get("kind") == "realtime"
+
+
+def name_re():
+    """Her current name as a regex word (lower case)."""
+    return re.escape(clean(persona.NAME) or "delilah")
+
+
+def high_mode():
+    if offline():
+        return False
+    return os.path.exists(HIGH_FILE)
+
+
+@action("Switch which model Delilah thinks with.", mode="'high' or 'normal'")
+def brain(mode):
+    mode = clean(mode)
+    if mode == "status":
+        return persona.NAME, *[persona.small_talk(
+            "high status" if high_mode() else "normal status")] * 2
+    if mode == "high":
+        os.makedirs(os.path.dirname(HIGH_FILE), exist_ok=True)
+        open(HIGH_FILE, "w").close()
+    else:
+        try:
+            os.remove(HIGH_FILE)
+        except OSError:
+            pass
+        DEEP_UNTIL[0] = 0.0
+    line = persona.small_talk("high on" if mode == "high" else "high off")
+    return persona.NAME, line, line
+
+
+DEEP_UNTIL = [0.0]              # until when follow-ups go to it unasked
+DEEP_KEEP = 180
+
+
+def think_hard(question, image=None):
+    answer = ask_higher(question, image)
+    DEEP_UNTIL[0] = time.monotonic() + DEEP_KEEP
+    return answer
+
+
+def ask_higher(question, image=None):
+    """Put a question to the bigger model; returns a short spoken answer.
+    image: a file name inside HIGHER_DIR it should look at first."""
+    if offline():
+        raise Offline(persona.small_talk("offline"))
+    os.makedirs(HIGHER_DIR, exist_ok=True)
+    context = "\n".join("%s: %s" % ("User" if m["role"] == "user" else
+                                    "You (%s)" % persona.NAME, m["content"])
+                        for m in convo()[-10:])
+    prompt = (("Earlier in the conversation:\n%s\n\n" % context if context
+               else "") + "Question: " + question)
+    if image:
+        prompt = ("A screenshot of what the user is looking at right now is "
+                  "in the file %s in the current folder. Read that file "
+                  "first, then answer from what it shows. Say what matters "
+                  "in plain spoken words; don't read out long text, paths "
+                  "or code symbol by symbol.\n\n" % image) + prompt
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("CLAUDE_CODE_", "CLAUDECODE"))}
+    claude = shutil.which("claude") or os.path.join(HOME, ".local/bin/claude")
+    if not os.path.exists(claude):
+        raise Sorry("Claude Code isn't installed, so I can't think harder about that")
+    argv = [claude, "-p", "--model", HIGHER_MODEL,
+         "--restricted", "--strict-mcp-config",
+         "--tools", "WebSearch,Read" if image else "WebSearch",
+         "--allowedTools", "WebSearch,Read" if image else "WebSearch",
+         "--no-session-persistence", "--system-prompt",
+         "You are " + persona.NAME + ", a voice assistant living on the user's Linux "
+         "PC, in the middle of a spoken conversation with them. This "
+         "question needed more thought, so you are taking a moment over "
+         "it; it is still you answering, in your own voice. Never "
+         "mention Claude, another model, or being handed the question. "
+         "Your whole reply is said aloud. For small talk or a simple "
+         "question, one or two short sentences, like any chat reply. "
+         "For something that needs explaining, up to four short spoken "
+         "sentences. Always no markdown, no lists, no code, no links or "
+         "source lists (you may search the web; just say what you found), "
+         "and maths spelled "
+         "out in words ('sine of h over h', never 'sin(h)/h'). Give "
+         "the real, correct answer directly, talking to them as 'you', "
+         "and keep to the thread of the conversation. You can't perform "
+         "actions in this reply, so never say you did. You CAN text "
+         "people from the user's phone when they ask plainly ('text "
+         "Sam ...'): you draft it, read it out, and it goes only when "
+         "they say 'send it'. In this reply you can't write, queue or "
+         "send a text yourself: never say you have one ready or that one "
+         "was sent; if they want one, tell them to say 'text' and the "
+         "name.\n"
+         + persona.ABOUT_USER + "\n" + notes_brief()
+         + ("" if persona.plain() else persona.MODEL), prompt]
+    sorry = Sorry("I couldn't get my head around that one right now")
+    if not STREAM:
+        try:
+            out = subprocess.run(argv, cwd=HIGHER_DIR, env=env,
+                                 stdin=subprocess.DEVNULL, capture_output=True,
+                                 text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            raise sorry
+        answer = re.sub(r"\s+", " ", out.stdout).strip()
+        if out.returncode or not answer:
+            raise sorry
+        return answer
+    # spoken as it is written
+    argv[2:2] = ["--output-format", "stream-json", "--include-partial-messages",
+                 "--verbose"]
+    try:
+        proc = subprocess.Popen(argv, cwd=HIGHER_DIR, env=env, text=True,
+                                stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+    except OSError:
+        raise sorry
+    killer = threading.Timer(120, proc.kill)
+    killer.start()
+    answer, final, aloud = "", None, voice.Stream()
+    try:
+        for line in proc.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "result":
+                final = event.get("result")
+            delta = (event.get("event") or {}).get("delta") or {}
+            if event.get("type") == "stream_event" and delta.get("text"):
+                answer += delta["text"]
+                aloud.feed(delta["text"])
+            elif (event.get("type") == "assistant" and answer
+                  and not answer.endswith((" ", "\n"))):
+                answer += " "               # text, a web search, more text
+                aloud.feed(" ")
+    finally:
+        killer.cancel()
+        proc.wait()
+        aloud.close()
+    answer = re.sub(r"\s+", " ", answer or final or "").strip()
+    if not answer:
+        raise sorry
+    SAID[0] = answer
+    return answer
+
+
+@action("Ask the bigger, smarter model a hard question. Only when the user "
+        "explicitly says to ask the big/smart/higher model or to think "
+        "harder.", question="optional: the user's question, keeping every "
+                             "name and place exactly as they said it")
+def ask_higher_model(question=""):
+    question = (question or "").strip()
+    if not clean(question):                 # "think harder": the last thing
+        asked = [m["content"] for m in convo() if m["role"] == "user"]
+        if not asked:
+            raise Sorry("Ask it what?")
+        question = asked[-1]
+    voice.speak(persona.small_talk("asking"))
+    answer = think_hard(question)
+    return persona.NAME, answer, answer
+
+
+OFFER = re.compile(r"\b(?:want me to|should i|shall i|do you want me|"
+                   r"would you like me|i can .{0,60} if you|i could .{0,60} if you)\b")
+
+
+def wants_action(text):
+    """A reply in a conversation: is the user now asking for (or agreeing
+    to) something to be DONE, or just talking? One word from the model.
+    Sorting first, and only then picking the action, is far more accurate
+    than letting one prompt do both."""
+    so_far = convo()
+    last = so_far[-1]["content"] if so_far else ""
+    before = so_far[-2]["content"] if len(so_far) > 1 else ""
+    # a plain yes or no to "Want me to...?" needs no model
+    if OFFER.search(last.lower()) and "?" in last:
+        said = strip_filler(clean(text))
+        if NO.match(said):
+            return False
+        if YES.match(said):
+            return True
+    body = {"model": MODEL, "stream": False, "think": False,
+            "options": {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": 4},
+            "messages": [
+                {"role": "system", "content":
+                 "You sort what a user says to their voice assistant during "
+                 "a conversation. Just before, the user said: “%s” and the "
+                 "assistant answered: “%s”\n"
+                 "Now the user says something. Answer with one word.\n"
+                 "ACTION if either:\n"
+                 "- the user is asking the assistant to do something on the "
+                 "computer or fetch specific information (apps, windows, "
+                 "searching, music, volume, lights, timers, the weather, "
+                 "the time, reading out their calendar, homework list or "
+                 "grades), or\n"
+                 "- the assistant offered to do such a thing and the user "
+                 "accepts, or\n"
+                 "- the user had asked for such a thing, the assistant "
+                 "asked which/what/how long/where to complete it, and the "
+                 "user now supplies that detail (even a single word like "
+                 "'lofi', 'the right one' or 'ten minutes').\n"
+                 "CHAT for anything else: answering a personal question, "
+                 "talking about their day, school or feelings, opinions, "
+                 "preferences, agreeing with advice, declining an offer. "
+                 "Mentioning homework, music or games while talking is "
+                 "CHAT. Saying which game or thing they prefer is CHAT "
+                 "unless they ask to open it." % (before, last)},
+                {"role": "user", "content": text}]}
+    try:
+        out = llm.chat(body, 30)
+        return "ACTION" in out["message"].get("content", "").upper()
+    except Exception:
+        return True
+
+
+# --- eyes: "what's this error?" ----------------------------------------------
+SHOT = "screen.png"
+
+
+def grab_screen():
+    """Screenshot the window in use (or its whole monitor) into HIGHER_DIR."""
+    os.makedirs(HIGHER_DIR, exist_ok=True)
+    path = os.path.join(HIGHER_DIR, SHOT)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    try:
+        win = json.loads(sh("hyprctl", "activewindow", "-j") or "{}")
+    except ValueError:
+        win = {}
+    if win.get("size") and min(win["size"]) > 200 and not win.get("hidden"):
+        sh("grim", "-g", "%d,%d %dx%d" % (*win["at"], *win["size"]), path)
+    else:
+        focused = [m["name"] for m in monitors() if m.get("focused")]
+        sh("grim", *(["-o", focused[0]] if focused else []), path)
+    if not os.path.exists(path):
+        raise Sorry("I couldn't get a look at the screen")
+    return (win.get("title") or "")[:80]
+
+
+@action("Look at the user's screen and answer a question about it.",
+        question="optional: what they want to know about it")
+def look(question=""):
+    if offline():
+        raise Offline(persona.small_talk("offline"))
+    question = RAW.strip() or question or "What is on my screen?"
+    title = grab_screen()
+    voice.speak(persona.small_talk("looking"))
+    try:
+        answer = think_hard(question + (" (The window is titled: %s)" % title
+                                        if title else ""), SHOT)
+    finally:
+        try:
+            os.remove(os.path.join(HIGHER_DIR, SHOT))   # not kept
+        except OSError:
+            pass
+    return persona.NAME, answer, answer
+
+
+YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please|go ahead|do it|"
+                 r"go for it|why not|alright|absolutely|definitely|"
+                 r"ask (?:it|him|her|them|claude))\b")
+NO = re.compile(r"^(?:no|nope|nah|never ?mind|dont|forget it|cancel|"
+                r"thats ok(?:ay)?|im good)\b")
+
+
+ANSWER = re.compile(
+    r"^(?:(?:yes|yeah|yep|ok(?:ay)?|sure|alright|just|go ahead and|no|nah|actually) )*"
+    r"(?:send(?: it| that| this| the (?:text|message)(?: message)?)?|"
+    r"dont send(?: it| that)?|change it to .+|make it .+|just say .+|say .+ instead|"
+    r"try again|redo(?: it)?|cancel(?: it| that)?)$")
+
+
+_YES_WORD = (r"(?:yes|yeah|yep|yup|sure|ok|okay|please|go ahead|do it|go for it|"
+             r"alright|absolutely|definitely)")
+_NO_WORD = r"(?:no|nope|nah|never ?mind|dont|forget it|cancel|thats ok(?:ay)?|im good)"
+
+
+def is_answer(text):
+    """Is this plainly a reply to the question she is waiting on (yes, no,
+    send it, change it ...), as opposed to anything else someone said?"""
+    said = strip_filler(clean(text))
+    return bool(said) and bool(
+        re.fullmatch(r"%s(?: %s)*|%s(?: %s)*" % (_YES_WORD, _YES_WORD, _NO_WORD, _NO_WORD), said)
+        or ANSWER.match(said))
+
+
+def answer_pending(text):
+    """If she is waiting on a yes/no to an offer, settle it. Returns the
+    result to speak, or None if this wasn't an answer to it."""
+    offer = dict(PENDING, raw=text)
+    PENDING.clear()
+    if not offer or time.monotonic() - offer["at"] > (
+            180 if offer["kind"].startswith("text") else 90):
+        return None
+    said = strip_filler(clean(text))
+    if offer["kind"] == "text":
+        return answer_text(offer, said)
+    if offer["kind"] in ("text who", "text what"):
+        # her own name ("Delilah?") is someone calling her, not the answer
+        bare = re.sub(r"\b(?:hey )?(?:delilah|%s)\b" % name_re(), " ", said)
+        if said and not bare.strip():
+            PENDING.update({k: v for k, v in offer.items() if k != "raw"})
+            return ""
+    if offer["kind"] == "text who":         # "Which Jake?" -> the name
+        if NO.match(said) or not said:
+            return "Okay, no text."
+        said = re.sub(r"^(?:the |i meant |i mean |its )", "", said)
+        try:
+            done = text_person(said + (" to " + offer["text"] if offer["text"] else ""))
+        except Sorry as e:
+            return str(e)
+        return done[2]
+    if offer["kind"] == "text what":        # "Text Sam what?" -> the message
+        if NO.match(said) or not said:
+            return "Okay, no text."
+        try:
+            done = text_person(offer["text"] + " to " + said)
+        except Sorry as e:
+            return str(e)
+        return done[2]
+    if offer["kind"] in ("read note", "digest"):     # proactive.py / modes.py
+        import modes
+        if NO.match(said) or re.match(r"(?:later|not(?: now| yet| right now)?|skip(?: it)?|after|"
+                                      r"hold (?:it|on|that))\b", said):
+            END_AFTER.set()                 # back to your game: stop listening
+            return "Okay, it'll keep." if offer["kind"] == "digest" else "Okay, later."
+        if YES.match(said) or re.match(r"(?:read it|read|go on|tell me|what does it say|"
+                                       r"whats it say|what is it|who)\b", said):
+            if offer["kind"] == "digest":
+                PRIVATE_SHOW[0] = "Reading what you missed"
+                return modes.read_out() or "Nothing, actually."
+            modes.drop(offer["lines"])
+            PRIVATE_SHOW[0] = "Reading your message"
+            return " ".join(modes.sentence(x) for x in offer["lines"])
+        return None
+    if NO.match(said):
+        return persona.small_talk("declined")
+    if not YES.match(said):
+        return None
+    if offer["kind"] == "event":
+        title, day, at = json.loads(offer["text"])
+        day = datetime.date.fromisoformat(day)
+        at = datetime.datetime.strptime(at, "%H:%M").time() if at else None
+        try:
+            write_event(title, day, at)
+        except Sorry as e:
+            return str(e)
+        except Exception as e:
+            print("calendar write failed: %r" % e, flush=True)
+            return "Sorry, I couldn't write to your calendar."
+        return "Added. %s, %s." % (title, spoken_when(day, at))
+    if offer["kind"] == "rename":
+        return apply_rename(offer["text"])
+    if offer["kind"] == "skill":
+        import skills
+        name, when, steps = json.loads(offer["text"])
+        skills.save(name, when, steps)
+        return "Saved. Say %s and I'll do it." % name.replace("-", " ")
+    if offer["kind"] == "about me":
+        persona.add_about(offer["text"])
+        return persona.small_talk("noted")
+    if offer["kind"] == "forget":
+        save_notes([])
+        return persona.small_talk("forgot all")
+    if offer["kind"] == "task":             # hand the job to Claude Code
+        _send_to_claude(offer["text"])
+        return ""
+    voice.speak(persona.small_talk("asking"))
+    try:
+        return think_hard(offer["text"])
+    except Sorry as e:
+        return str(e)
+
+
+def talk(text):
+    """Conversation, in character: the model with her personality, the
+    conversation so far, and no tools (asking one small model to pick
+    actions and be someone at once made it worse at each)."""
+    system = (
+        "You are " + persona.NAME + ", a voice assistant living on the user's Linux PC, "
+        "in a spoken conversation with them. Each reply is said aloud: one "
+        "or two short sentences, under 30 words, plain words, no lists, no "
+        "markdown. Stay on the thread of the conversation: respond to what "
+        "they just said, remember what was said earlier, and don't greet "
+        "them again or start over. Now and then ask a short question back "
+        "to keep it going, but not every time. Answer factual questions "
+        "correctly and directly. You can't perform actions in a reply, so "
+        "never say you did or will.\n"
+        "What you can do when they ask plainly: open, close, move and swap "
+        "apps and windows, search the web and YouTube, look things up on "
+        "Wikipedia, music and volume, lights and themes, timers, weather, "
+        "their calendar, homework and grades, PC status, find files, pass "
+        "messages to Claude Code, text people from their phone (only when they say “text” and a name: then a draft is read out and sent on “send it”; in a chat reply you can't write, queue or send a text, so never say you have one ready). You may offer one of these when it fits "
+        "('Want me to pull up your homework list?'); if they say yes it "
+        "gets done.\n"
+        + persona.ABOUT_USER + "\n" + notes_brief()
+        + ("" if persona.plain() else persona.MODEL))
+    body = {"model": MODEL, "stream": False, "think": False,
+            "options": {"temperature": 0.7, "num_ctx": NUM_CTX,
+                        "num_predict": 90},
+            "messages": [{"role": "system", "content": system}] + convo()
+            + [{"role": "user", "content": text}]}
+    if not STREAM:
+        out = llm.chat(body, 60)
+        said = re.sub(r"<think>.*?(?:</think>|$)", "",
+                      out["message"].get("content") or "", flags=re.S)
+        return re.sub(r"\s+", " ", said).strip()
+    said, aloud, thinking = "", voice.Stream(), None
+    for piece in llm.stream(body, 60):
+        said += piece
+        if thinking is None and len(said) >= 8:     # "<think>": not aloud
+            thinking = said.lstrip().startswith("<think>")
+            piece = said
+        if thinking is False:
+            aloud.feed(piece)
+    if thinking is None:
+        aloud.feed(said)
+    said = re.sub(r"\s+", " ", re.sub(r"<think>.*?(?:</think>|$)", "", said,
+                                      flags=re.S)).strip()
+    if thinking:
+        aloud.feed(said)
+    aloud.close()
+    SAID[0] = said
+    return said
+
+
+def too_hard(text, follow=False):
+    """Is this past what she should answer herself? "" (no: just talk),
+    "ask" (a question for the bigger model) or "task" (a job for Claude
+    Code). One word from the model."""
+    body = {"model": MODEL, "stream": False, "think": False,
+            "options": {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": 4},
+            "messages": [
+                {"role": "system", "content":
+                 "A user said this to a small voice assistant that can only "
+                 "chat briefly. Sort it. Answer with one word.\n"
+                 "TASK: an instruction to carry out work on their computer, "
+                 "which a chat-only assistant cannot do. Examples: 'organize "
+                 "my downloads folder', 'rename all my screenshots', "
+                 "'install OBS plugins for me', 'fix the bug in my app', "
+                 "'clean up my desktop', 'set up a backup', 'update my "
+                 "website'. Imperatives about files, folders, installing, "
+                 "fixing, setting up or coding are TASK even when phrased "
+                 "politely. But 'write me a function that...' or 'how would "
+                 "I code...' with no project of theirs named is a question: "
+                 "HARDER.\n"
+                 "HARDER: they want knowledge that takes real effort: "
+                 "solving a maths or homework problem, explaining "
+                 "something in detail or step by step, how-to "
+                 "instructions, writing or reviewing something, today's "
+                 "news or other recent events.\n"
+                 "CHAT: everything else, including anything the assistant "
+                 "has its own controls for: opening, closing, moving or "
+                 "arranging apps and windows on the monitors, searching, "
+                 "music, volume, lights, the desktop colour theme, timers, weather, their calendar, "
+                 "homework list and grades. Also small talk, feelings, opinions, "
+                 "jokes, advice about their day, and simple facts that fit "
+                 "in one sentence (a capital city, who wrote a book, a "
+                 "unit conversion)."},
+                {"role": "user", "content": text}]}
+    so_far = convo() if follow else []
+    if so_far:                              # "set it to frost": it = ?
+        body["messages"][0]["content"] += (
+            "\nIt was said in a conversation; judge it with this context "
+            "(a short reply that continues something the assistant has "
+            "controls for is CHAT). Just before, the user said: “%s” and "
+            "the assistant answered: “%s”" % (
+                so_far[-2]["content"], so_far[-1]["content"]))
+    try:
+        out = llm.chat(body, 30)
+        word = out["message"].get("content", "").upper()
+    except Exception:
+        return ""
+    return "task" if "TASK" in word else "ask" if "HARDER" in word else ""
+
+
+def converse(text):
+    """Her side of a conversation turn: a spoken reply, or the word HARDER
+    or TASK when it should go to the bigger model instead."""
+    hard = too_hard(text, bool(convo()))
+    if hard == "task":
+        return "TASK"
+    if high_mode():
+        try:
+            return think_hard(text)
+        except Sorry:
+            return talk(text)               # Claude unreachable: local
+    # she's already thinking hard in this conversation: a real follow-up
+    # ("but why does that go to one?") gets the same care, without asking
+    deep = time.monotonic() < DEEP_UNTIL[0]
+    if deep and (hard or "?" in text or len(text.split()) >= 5):
+        try:
+            return think_hard(text)
+        except Sorry:
+            pass
+    if hard:
+        return "HARDER"
+    return talk(text)
+
+
+# What she's doing, while a task takes a moment (chip, notification, ticks).
+WORKING_AS = {
+    "ask_higher_model": "Looking that up", "look": "Looking at your screen",
+    "look_at_screen": "Looking at your screen", "text_person": "Writing the text",
+    "homework": "Checking your school stuff", "grades": "Checking your grades",
+    "weather": "Checking the weather", "schedule": "Checking your calendar",
+
+    "find_file": "Searching your files", "minecraft_status": "Checking the server",
+    "good_morning": "Getting your rundown", "web_search": "Opening that",
+    "open_app": "Opening it", "pc_status": "Checking the PC", "send_text": "Sending it",
+}
+WORKING_DELAY = 0.8             # quick things show nothing
+
+
+class working:
+    """with working("ask_higher_model"): ... -> after WORKING_DELAY the chip
+    says what she's doing, a notification says it, and a soft tick plays
+    until it's done. Costs nothing (all local)."""
+
+    def __init__(self, name):
+        self.label = WORKING_AS.get(name, "Working on it")
+        self.done = threading.Event()
+
+    def __enter__(self):
+        threading.Thread(target=self.show, daemon=True).start()
+        return self
+
+    def show(self):
+        if self.done.wait(WORKING_DELAY):
+            return
+        status(working=self.label, working_at=time.time())
+        sh("notify-send", "-a", "Delilah", "-t", "60000", "-h",
+           "string:x-canonical-private-synchronous:delilah",
+           persona.NAME, self.label + "…", wait=False)
+        voice.ticking(self.done)
+
+    def __exit__(self, *exc):
+        self.done.set()
+        status(working="")
+
+
+def perform(calls, retry=None):
+    """Run the calls in order. Returns what each had to say. retry: called
+    if a call says Sorry; may return a replacement list of results."""
+    said = []
+    for name, args in calls:
+        try:
+            with working(name):
+                done = ACTIONS[name]["fn"](**args)
+        except Offline as e:
+            done = str(e)
+        except Sorry as e:
+            again = retry() if retry else None
+            if again is not None:
+                return again
+            done = str(e)
+        except TypeError:
+            done = "Sorry, I didn't understand that"
+        except Exception as e:              # a bug shouldn't end in silence
+            print("action %s failed: %r" % (name, e), flush=True)
+            done = "Sorry, that went wrong"
+        if done:
+            said.append(done)
+    return said
+
+
+# --- one brain: the model acts and talks in the same turn ----------------------
+# (Used when brainconf says "agent". The idea is the one the Grok Bot clones
+# use: a single model in a loop: it sees the conversation, calls actions as
+# tools, is shown what they returned, and then answers. What stays in code:
+# anything that needs a yes first. A text is drafted by a tool, read out
+# word for word, and sent only by answer_text().)
+
+AGENT_HIDDEN = {"chat", "brain", "switch_brain", "private_mode", "rename", "live_mode", "my_voice", "heads_up", "look", "hush",
+                "open_page"}   # (rules catch "open your settings"; offering it cost the 9B 2 of 28)
+# (live_mode stays visible: "switch back to your normal voice" mid-session)
+# Offered only to a bigger brain: given to a local 9B, "reminders" made it
+# drop "skip this song" 3 times out of 3. The rules and note_list's
+# fallback still reach the planner's reminders on the local brain.
+BIG_BRAIN_ONLY = {"reminders"}
+
+
+def not_set_up():
+    """Actions this PC has nothing behind (no calendar provider, no
+    Minecraft server, not on Hyprland...): never offered to a model."""
+    off = set()
+    planner = {"add_event", "schedule", "homework", "grades", "reminders",
+               "week", "email_digest"}
+    try:
+        import providers
+        got = providers.get()
+        if got is None:
+            off |= planner
+        elif not hasattr(got, "email"):
+            off.add("email_digest")
+    except Exception:
+        off |= planner
+    if not settings.section("minecraft_servers"):
+        off.add("minecraft_status")
+    if not on_hyprland():
+        off |= {"move_window", "swap_windows", "side_by_side", "go_to_place",
+                "workspace", "window"}
+    cmds = settings.section("commands")
+    if not (cmds.get("lights_on") or cmds.get("lights_off")):
+        off.add("lights")
+    if not cmds.get("theme_set"):
+        off.add("theme")
+    if not AUDIO_KEYS:
+        off.add("audio_output")
+    return off
+
+
+def agent_hidden():
+    try:
+        small = llm.target()["kind"] == "ollama"
+    except Exception:
+        small = True
+    hidden = (AGENT_HIDDEN | BIG_BRAIN_ONLY if small else AGENT_HIDDEN) | not_set_up()
+    # Typing into the focused window (which may be a terminal) and pressing
+    # Enter is only done when you say "type ..." yourself (the rules), unless
+    # settings "agent_can_type": true lets the brain do it on its own.
+    if not settings.load().get("agent_can_type"):
+        hidden |= {"type_text", "press_key"}
+    return hidden
+AGENT_ROUNDS = 3                # the small local model; a bigger brain gets more
+
+
+def agent_rounds():
+    """How many tool rounds one request may take: a skill needs one to
+    read it and one per step. "rounds" in a brain's settings overrides."""
+    conf = llm.target()
+    return int(conf.get("rounds") or (5 if conf["kind"] == "ollama" else 8))
+AGENT_SAYS = {                  # how a tool is described to the one brain
+    "ask_higher_model": "Find something out on the internet, or think a hard "
+                        "question through properly: news, recommendations, "
+                        "prices, facts you are not sure of, homework-level "
+                        "maths or science. Takes about ten seconds and "
+                        "returns the answer to say. Pass their question with "
+                        "every name and place exactly as they said it (never "
+                        "swap a place for a nearby city).",
+    "web_search": "OPEN A BROWSER WINDOW with search results (or a site: "
+                  "youtube, maps, amazon...). Only when they want to see or "
+                  "watch something; to just answer a question use "
+                  "ask_higher_model instead."}
+AGENT_VERBATIM = {"ask_higher_model", "good_morning", "read_claude", "missed"}   # said as returned
+
+
+def spoken_clean(text):
+    """A model reply made fit to say: no markdown, no list, not a speech."""
+    text = re.sub(r"<think>.*?(?:</think>|$)", "", text or "", flags=re.S)
+    text = re.sub(r"[*_#`]+", "", text)
+    text = re.sub(r"\s*\n\s*[-•]\s*", " ", text)
+    text = re.sub(r"\s+", " ", re.sub(r"\s*[—–]\s*", ", ", text)).strip()
+    parts = re.split(r"(?<=[.!?]) ", text)
+    while len(parts) > 1 and len(" ".join(parts).split()) > 45:
+        parts.pop()                         # long-winded: drop the tail
+    return " ".join(parts)
+
+
+def agent_tools():
+    hidden = agent_hidden()
+    return [{"type": "function", "function": {
+        "name": name, "description": AGENT_SAYS.get(
+            name, a["description"].replace("(rules only) ", "")),
+        "parameters": {
+            "type": "object",
+            "required": [k for k, v in a["params"].items()
+                         if not v.startswith("optional")],
+            "properties": {k: {"type": "string", "description": v}
+                           for k, v in a["params"].items()}}}}
+        for name, a in ACTIONS.items() if name not in hidden
+        and not (offline() and name in ("ask_higher_model", "look"))]
+
+
+def agent_system():
+    return (
+        "You are " + persona.NAME + ", a voice assistant living on the user's Linux PC "
+        "(two monitors, left and right), talking with them out loud. What "
+        "they say reaches you through speech recognition and may be "
+        "slightly misheard.\n"
+        "How to answer:\n"
+        "- If they want something done or looked up and a tool fits, call "
+        "it (several tools for several requests). A place such as 'on the "
+        "left screen' goes in that tool's 'where' argument.\n"
+        "- After a tool has run you are shown its result. Then say what "
+        "happened or what you found in one short spoken sentence, in your "
+        "own words, using only what the result shows (add no details of "
+        "your own). Don't read out long lists: give the gist. Don't tack "
+        "a question on the end unless you really need the answer.\n"
+        "- If no tool fits (a question you know the answer to, small talk, "
+        "an opinion, a joke), just answer, in character: one or two short "
+        "sentences, under 35 words. Asked for a joke, tell one.\n"
+        "- Never say you did something unless a tool result shows it. "
+        "Never invent a tool result.\n"        "- A mood or a remark ('I'm bored', 'I'm tired', 'that was "
+        "rough') is talk, not a request: answer it, change nothing on "
+        "the PC.\n"
+        "- Two requests in one sentence need two tool calls; say only "
+        "what you actually called.\n"
+        "- Mid-conversation, don't call a tool just because a topic "
+        "(homework, music, a game) is mentioned: only when they ask for "
+        "it. Words that don't seem meant for you get a short 'what was "
+        "that?' and no tool.\n"
+        "- Texting: call text_person with who and what in one string "
+        "('sam to hop on the game'). It only prepares a draft; the user "
+        "is then asked to confirm. Never say a text was sent.\n"
+        "- If the words make no sense, say you didn't catch it, briefly.\n"
+        "- To remember something for them ('keep in mind', 'don't forget', "
+        "'remember that') you must call note_add; saying you will "
+        "remember without calling it is a lie.\n"
+        "- 'start/launch/bring up X' is open_app (restart_app only when "
+        "they say restart or reopen). 'mute', 'louder', 'quieter', 'too "
+        "loud' are the volume tool, never the window tool. 'bright', "
+        "'dark', 'RGB' are the lights tool.\n"
+        "Examples: 'start steam over on the right' -> open_app(app=steam, "
+        "where=right monitor). 'bring up maps and mute it' -> "
+        "open_app(app=maps) and volume(change=mute). 'keep in mind my "
+        "locker code is 12 34 5' -> note_add.\n"
+        "Everything you write is spoken aloud: plain words, no markdown, no "
+        "lists, no emoji.\n"
+        "Apps: %s.\nWebsites: %s.\n" % (", ".join(sorted(APP_ALIASES)),
+                                       ", ".join(sorted(SITES)))
+        + ("You have NO internet lookups and must not guess at anything "
+           "current (news, scores, prices, releases, opening hours, who won, "
+           "today's conditions somewhere): for those say briefly that private "
+           "mode is on so you can't look it up, and call no tool. Opinions, advice, "
+           "suggestions and general knowledge are yours: just answer them. "
+           "web_search only when they ask to SEE a page or video.\n"
+           if offline() else "")
+        + skills_brief()
+        + persona.ABOUT_USER + "\n" + notes_brief()[:4000]
+        + ("" if persona.plain() else persona.MODEL))
+
+
+def skills_brief():
+    """The skills she has, for the brain's prompt."""
+    try:
+        import skills
+        have = skills.index()
+    except Exception as e:
+        print("skills unreadable: %r" % e, flush=True)
+        return ""
+    if not have:
+        return ""
+    return ("Your skills (saved recipes). When what they say fits one, call "
+            "use_skill with its name first and then do its steps:\n" + have + "\n"
+            "To learn a new one they describe, call save_skill. To look back "
+            "at earlier conversations, call recall.\n")
+
+
+def agent_turn(text, run=None):
+    """One request, start to finish. Returns (calls made, spoken reply).
+    run: stands in for perform() in tests."""
+    # The talk so far goes in as a transcript, not as chat turns: with her
+    # own earlier plain answers in front of it as turns, a 9B model copies
+    # them and "answers" a request (a timer, homework) without calling the
+    # tool. Past tool results are not in it, so old facts can't be reused.
+    system = agent_system()
+    so_far = convo()[-8:]
+    if so_far:
+        system += ("\nThe conversation so far (for context only; anything "
+                   "they ask for NOW still needs its tool called NOW, and "
+                   "facts must come from a fresh tool result):\n" + "\n".join(
+                       "%s: %s" % ("They" if m["role"] == "user" else "You",
+                                   m["content"][:200]) for m in so_far))
+    messages = [{"role": "system", "content": system},
+                {"role": "user", "content": text}]
+    made = []
+    for step in range(agent_rounds()):
+        body = {"model": MODEL, "stream": False, "think": False,
+                "tools": agent_tools(),
+                "options": {"temperature": 0.0 if step == 0 else 0.4, "num_ctx": NUM_CTX,
+                            "num_predict": 300},
+                "messages": messages}
+        msg = llm.chat(body, 90)["message"]
+        calls = []
+        for call in msg.get("tool_calls") or []:
+            fn = call["function"]
+            if fn["name"] in ACTIONS and fn["name"] not in agent_hidden():
+                args = fn.get("arguments") or {}
+                if isinstance(args, str):
+                    args = json.loads(args)
+                wanted = ACTIONS[fn["name"]]["params"]
+                calls.append((fn["name"], {
+                    k: str(v) for k, v in args.items()
+                    if k in wanted and v not in (None, "", "null", "none")}))
+        if not calls:
+            return made, spoken_clean(msg.get("content"))
+        print("   brain -> %s" % calls, flush=True)
+        results = (run or perform)(calls)
+        made += calls
+        spoken = [r[2] if isinstance(r, tuple) else persona.say(r) for r in results]
+        # She is now waiting on a yes/no (a drafted text, an event to add):
+        # that question is said exactly as the tool put it, not reworded.
+        if PENDING or any(n in ENDS_TALK or n in AGENT_VERBATIM for n, _ in calls):
+            return made, " ".join(spoken)
+        messages.append({"role": "assistant", "content": msg.get("content") or "",
+                         "tool_calls": msg["tool_calls"]})
+        shown = [("%s. %s" % (r[0], r[1]) if isinstance(r, tuple) else str(r))[:1200]
+                 for r in results] or ["done"]
+        for (name, _), result in zip(calls, shown + ["done"] * len(calls)):
+            messages.append({"role": "tool", "tool_name": name, "content": result})
+    return made, " ".join(spoken)
+
+
+def handle_agent(text, follow):
+    """handle() for the one-brain mode, after any waiting yes/no was dealt
+    with. Plain commands still take the instant rule path."""
+    quote = "“%s”" % text
+    calls = None
+    if not follow or ended(text) or COMMAND_START.match(strip_filler(clean(text))):
+        calls = match(text)
+        if calls and all(n == "chat" and a.get("kind") not in ("bye", "thanks")
+                         for n, a in calls):
+            calls = None                    # small talk is hers to answer now
+    if calls:
+        return False                        # handle() runs them the usual way
+    try:
+        made, reply = agent_turn(text)
+    except Exception as e:
+        print("brain unavailable: %r" % e, flush=True)
+        return False                        # the old way still works
+    print("%r -> %s (brain)\n   she said: %r" % (text, made, reply), flush=True)
+    CONFUSED[0] = 0
+    reply = reply or "Done."
+    HISTORY.append((text, "you ran " + "; ".join(n for n, _ in made) if made
+                    else "you answered: " + reply))
+    remember(text, reply if len(reply) <= 160 else reply[:160].rsplit(" ", 1)[0] + "...")
+    notify(reply, quote, say=reply)
+    if not any(n in ENDS_TALK for n, _ in made):
+        FOLLOW_UP.set()
+    return True
+
+
+WANTS_BROWSER = re.compile(
+    r"\b(?:search|google|look (?:it |this |that )?up|browse|open|show me|"
+    r"pull up|bring up|go to|on (?:youtube|google|reddit|amazon|maps|the web|"
+    r"wikipedia|github|twitch|spotify)|videos?(?! games?)|images?|pictures?|photos?|"
+    r"directions|link|website|page)\b")
+
+
+def handle(text, dry=False, follow=False):
+    """Act on one spoken sentence (see _handle); keeps the HUD's state right:
+    "thinking" while it runs, then "listening" if she waits on a reply."""
+    if not dry:
+        status("thinking", heard=text)
+    try:
+        return _handle(text, dry, follow)
+    finally:
+        if not dry:                         # only the service listens for a reply
+            status("listening" if FOLLOW_UP.is_set() and SERVICE[0] else "idle")
+
+
+def _handle(text, dry=False, follow=False):
+    """Act on one spoken sentence. follow: it was said in reply to her,
+    without the wake word."""
+    global RAW
+    RAW = text
+    voice.fresh()                           # a new request may be spoken
+    persona.refresh()                       # name / personality / voice (settings.py)
+    use_brain()                             # which model, where (llm.py)
+    sorry = "Sorry, I didn't understand that"
+    quote = "“%s”" % text
+
+    def from_model():
+        try:
+            if "?" in text or re.match(r"(?:when|what|where|who|which|how|do|did"
+                                       r"|is|am|are)\b", clean(text)):
+                if notes_about(text):       # something she was told
+                    return [], converse(text)
+            hard = too_hard(text, follow)   # past her? offer the big model
+            if hard == "ask" and high_mode():
+                return [], think_hard(text)
+            if hard:
+                return [], "TASK" if hard == "task" else "HARDER"
+            calls, reply = ask_model(text, follow)
+        except Exception as e:
+            print("model unavailable: %s" % e, flush=True)
+            if isinstance(e, urllib.error.URLError):    # Ollama is off
+                if high_mode():
+                    try:
+                        return [], think_hard(text)
+                    except Sorry:
+                        pass
+                return [], persona.small_talk("asleep")
+            return None, None
+        print("   model -> %s %r" % (calls, reply), flush=True)
+        return calls, reply
+
+    if not dry and PENDING and ended(text) and (
+            ended(text)[0] == "hush" or PENDING.get("kind") != "text"):
+        # "Stop it, Delilah" after "Which Jake?" is not a name (it was once
+        # looked up as a contact). A draft still takes "no thanks".
+        print("   %r: dropped her %s question" % (text, PENDING.get("kind")), flush=True)
+        PENDING.clear()
+    if not dry and PENDING:
+        settled = answer_pending(text)
+        if settled is not None:
+            print("%r -> answered her offer: %r" % (text, settled),
+                  flush=True)
+            if settled:
+                remember(text, "(read your messages)" if PRIVATE_SHOW[0] else settled)
+                notify(persona.NAME, settled, say=settled)
+                if TEXT_SENT.is_set() or END_AFTER.is_set():   # that was the job, done
+                    TEXT_SENT.clear()
+                    END_AFTER.clear()
+                    CONVO.clear()
+                    DONE.set()
+                else:
+                    FOLLOW_UP.set()
+            return
+    if AGENT and not dry and handle_agent(text, follow):
+        return
+    asked = convo()[-1]["content"] if follow and convo() else ""
+    named = [w for w in clean(text).split() if w in theme_names()]
+    if ended(text):                         # "stop", "thanks", "that's all":
+        calls, how = [ended(text)], "rule"  # always the rule, mid-talk too
+    elif asked.startswith("Which theme?") and named:
+        calls, how = [("theme", {"name": named[0]})], "rule"   # "frost"
+    elif follow and not COMMAND_START.match(strip_filler(clean(text))):
+        # a reply to her: the model reads it with the conversation, and
+        # either acts on it ("yes", "the right one") or just talks back
+        calls, how = None, "reply"
+    else:
+        calls, how = match(text), "rule"
+    reply = None
+    more = re.match(r"(?:and|also|plus|then|oh and) ", clean(text))
+    if not calls and how == "reply" and not dry and not (
+            more or wants_action(text)):    # "and discord too" = more to do
+        try:
+            calls, reply = [], converse(text)   # just talking
+        except Exception as e:
+            print("model unavailable: %s" % e, flush=True)
+    elif not calls:
+        how = "model" if how == "rule" else how
+        calls, reply = from_model()
+    # A question is for answering. When the model's idea was to open a web
+    # search for something that wasn't a request to search ("what's a good
+    # Roblox map to play?"), she finds out and tells you instead.
+    if (calls and not dry
+            and all(name == "web_search" for name, _ in calls)
+            and not WANTS_BROWSER.search(clean(text))):
+        print("   %s -> answering instead of opening a browser" % calls,
+              flush=True)
+        try:
+            voice.speak(persona.small_talk("asking"))
+            calls, reply = [], think_hard(text)
+        except Sorry:
+            pass                            # no answer: the search after all
+    print("%r -> %s (%s)" % (text, calls, how), flush=True)
+    if dry:
+        if not calls and reply:
+            print("   reply: %s" % reply)
+        return
+    if not calls:
+        unclear = reply and reply.strip(" .!").upper() == "UNCLEAR"
+        if unclear:
+            reply = persona.small_talk("unclear")
+        token = (reply or "").strip(" .!").upper()
+        if token in ("HARDER", "TASK") and offline():   # private mode: no cloud
+            reply = persona.small_talk("offline task" if token == "TASK" else "offline")
+            token = ""
+        if token in ("HARDER", "TASK"):     # past her: offer the big model
+            kind = "task" if token == "TASK" else "ask"
+            ask = text
+            if kind == "task" and convo():  # Claude Code wasn't listening:
+                ask = "%s (Sent by voice through %s. What was said " \
+                      "just before, for context: %s)" % (text, persona.NAME, " / ".join(
+                          "%s: %s" % ("me" if m["role"] == "user" else
+                                      persona.NAME, m["content"])
+                          for m in convo()[-4:]))
+            PENDING.update(kind=kind, text=ask, at=time.monotonic())
+            offer = persona.small_talk("offer " + kind)
+            print("   she offered (%s): %r" % (kind, offer), flush=True)
+            remember(text, offer)
+            notify(offer, quote, say=offer)
+            FOLLOW_UP.set()
+            return
+        HISTORY.append((text, "you answered: " + reply if reply and not unclear
+                        else "not understood"))
+        if reply and not unclear:
+            remember(text, reply)
+        print("   she said: %r" % (reply or sorry), flush=True)
+        notify(reply or sorry, quote, say=reply or None)
+        # Twice in a row she couldn't make sense of what she heard: that is
+        # the room talking, not the user talking to her. She lets go.
+        CONFUSED[0] = CONFUSED[0] + 1 if (unclear or not reply) else 0
+        if CONFUSED[0] >= 2:
+            CONFUSED[0] = 0
+            CONVO.clear()
+            DONE.set()
+            return
+        if reply:
+            FOLLOW_UP.set()                 # a conversation: keep listening
+        else:
+            stay()                          # "say it again", no name needed
+        return
+
+    def retry():
+        # "pull up some lofi videos" looks like "open an app" to the rules;
+        # when a single rule-made call fails, let the model have a go.
+        # Only a different action counts: a reply with no action is the
+        # model talking ("Okay, closing all your tabs now.") about something
+        # nothing did, so the honest Sorry is said instead.
+        again, reply = from_model()
+        if again:
+            calls[:] = again
+            return perform(again)
+        return None
+
+    # (a text that couldn't be prepared must say why, not turn into small
+    # talk or some other command the model guesses at)
+    said = perform(calls, retry if how == "rule" and len(calls) == 1
+                   and calls[0][0] != "text_person" else None)
+    HISTORY.append((text, "you ran " + "; ".join(
+        "%s(%s)" % (n, ", ".join("%s=%s" % kv for kv in a.items()))
+        for n, a in calls)))
+    if len(said) == 1 and isinstance(said[0], tuple):
+        notify(said[0][0], said[0][1], say=said[0][2])   # title, body, spoken
+    elif said:
+        titles = [x[0] if isinstance(x, tuple) else x for x in said]
+        spoken = [x[2] if isinstance(x, tuple) else persona.say(x)
+                  for x in said]
+        notify(" · ".join(titles), quote,
+               say=". ".join(t.rstrip(".") for t in spoken) + ".")
+    last = said[-1] if said else ""
+    last = last[2] if isinstance(last, tuple) else last
+    CONFUSED[0] = 0
+    if calls and calls[0] in (("chat", {"kind": "bye"}),
+                              ("chat", {"kind": "thanks"})):
+        CONVO.clear()                       # conversation over
+        DEEP_UNTIL[0] = 0.0
+        DONE.set()
+        return
+    if calls and calls[0][0] == "chat":
+        remember(text, last)                # small talk is conversation too
+        if calls[0][1].get("kind") in ("hello", "how are you", "who are you",
+                                       "talk"):
+            FOLLOW_UP.set()                 # you said hi: she stays with you
+    elif said:
+        # what she said out loud, in plain words and kept short: the model
+        # copies the shape of earlier turns, so no brackets or long lists
+        spoke = " ".join(x[2] if isinstance(x, tuple) else persona.say(x)
+                         for x in said)
+        remember(text, spoke if len(spoke) <= 160
+                 else spoke[:160].rsplit(" ", 1)[0] + "...")
+    if any(name in ENDS_TALK for name, _ in calls):
+        return                              # nothing to add after these
+    if last.rstrip().endswith("?") or follow:
+        FOLLOW_UP.set()                     # she asked back / still talking
+    else:
+        stay()                              # done; anything else?
+
+
+def vocabulary():
+    """Words Whisper should expect, so it spells them our way."""
+    return (["Steam", "Discord", "Firefox", "Spotify", "OBS", "headphones",
+             "workspace", "theme", "YouTube", "Wikipedia", "GPU",
+             "search for", "right monitor", "left monitor", "homework",
+             "grades", "tell Claude", "Claude's last message", "text"]
+            + [str(w) for w in settings.section("vocabulary") or []]
+            + texts.recent_names() + themes())
+
+
+# Names Whisper keeps getting wrong in your voice: settings "word_fixes",
+# [[regex, replacement], ...] (e.g. [["\\bdelila\\b", "Delilah"]]). Fixed
+# in what was heard before anything reads it.
+def fix_words(text):
+    for pair in settings.section("word_fixes") or []:
+        try:
+            pat, to = pair
+            text = re.sub(pat, to, text, flags=re.I)
+        except (ValueError, TypeError, re.error) as e:
+            print("word_fixes: skipped %r (%s)" % (pair, e), flush=True)
+    return text
+
+
+# --- the actions, by topic -------------------------------------------------
+# They live in actions/<topic>.py so they can be found. Imported here, at
+# the very end, because they use everything above; every
+# name is re-exported so commands.<name> still works everywhere. (Except the
+# app-list and keyboard caches, _apps and _keyboard: apps() and keyboard()
+# fill them in actions/pc.py, so commands._apps stays None.)
+
+from actions.pc import (_apps, apps, find_app, monitors, ws_of, place_workspace,
+                        place_words, go_to, windows_of, settle, send_window, open_app,
+                        close_app, move_window, restart_app, swap_windows, side_by_side,
+                        TERMINALS, _keyboard, keyboard, press, type_text, press_key,
+                        go_to_place, workspace, screenshot, find_file, window)
+from actions.media import audio_output, volume, media
+from actions.desktop import themes, theme_names, theme, lights, goodnight, lock, pc_status
+from actions.info import (mc_servers, mc_ping, minecraft_status, timer, time_now,
+                          web_search, look_up, where, _nws, nws, weather_nws, weather,
+                          calculate)
+from actions.planner import (parse_event, write_event, spoken_when, add_event, _brief,
+                             day_of, schedule, homework, grades, planner_reminders,
+                             spoken_reminder, reminders, week, email_digest)
+from actions.notes import (NOTES, NOTES_MAX, notes, save_notes, my_notes, notes_about,
+                           notes_brief, note_add, note_list, note_forget)
+from actions.claude import summarize, read_claude, _send_to_claude, tell_claude
+from actions.messages import (NOT_PEOPLE, contact_name, offer_text, text_person,
+                              answer_text)
+from actions.assistant import (heads_up, show_texts, MODE_WORDS, set_mode, missed,
+                               my_voice, chat, good_morning, sign_off, BRAIN_WORDS,
+                               brain_named, brain_line, switch_brain, open_page,
+                               live_mode, private_mode, NAME_OK, rename, apply_rename,
+                               use_skill, save_skill, recall, about_me, hush)
+
+# The order the actions are offered to the models (tool lists, prompts) is
+# the order they were written in, before the split. Kept exactly: a new
+# action not listed here goes at the end.
+ACTION_ORDER = ("open_app", "close_app", "move_window", "restart_app", "swap_windows",
+                "side_by_side", "type_text", "press_key", "minecraft_status",
+                "add_event", "go_to_place", "audio_output", "volume", "media", "theme",
+                "lights", "goodnight", "workspace", "screenshot", "timer", "time_now",
+                "web_search", "look_up", "weather", "schedule", "homework",
+                "grades", "reminders", "note_add", "note_list", "note_forget",
+                "heads_up", "show_texts", "set_mode", "missed", "my_voice",
+                "read_claude", "tell_claude", "text_person", "chat", "good_morning",
+                "find_file", "window", "lock", "pc_status", "calculate", "switch_brain",
+                "open_page", "live_mode", "private_mode", "rename", "use_skill",
+                "save_skill", "recall", "about_me", "hush", "brain", "ask_higher_model",
+                "look")
+
+
+def _keep_order():
+    """Put ACTIONS (the same dict object) back in ACTION_ORDER."""
+    order = [n for n in ACTION_ORDER if n in ACTIONS] + [
+        n for n in ACTIONS if n not in ACTION_ORDER]
+    ordered = {n: ACTIONS[n] for n in order}
+    ACTIONS.clear()
+    ACTIONS.update(ordered)
+
+
+_keep_order()

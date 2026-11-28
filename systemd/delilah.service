@@ -1,0 +1,18 @@
+[Unit]
+Description=Delilah voice assistant: say "hey <name>" or clap twice, then a command
+Documentation=file://@DELILAH_HOME@/README.md
+After=graphical-session.target pipewire-pulse.service
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=@DELILAH_HOME@/.venv/bin/python -u @DELILAH_HOME@/delilah.py run
+WorkingDirectory=@DELILAH_HOME@
+Restart=on-failure
+RestartSec=5
+Nice=5
+# The Whisper models are downloaded on the first run (scripts/install.sh
+# does it). After that, uncomment this so nothing phones home to check them:
+#Environment=HF_HUB_OFFLINE=1
+
+[Install]
+WantedBy=graphical-session.target

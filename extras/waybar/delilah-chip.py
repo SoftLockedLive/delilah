@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Waybar chips for the voice assistant, Delilah (optional).
+
+custom/delilah (this script, no argument): who's listening and what she says.
+   󰍬 local           dim: nobody listening; the brain in use after the mic
+                     (+ today's OpenAI spend when it's the live brain)
+   󰍬 Delilah         cyan: she is listening
+   󰐹 Delilah         magenta: a live OpenAI session is open (costs money)
+   󰍬 Delilah: Cloudy tomorrow, 51 for…   while she talks: what she is
+                     saying, as it is said (a ticker)
+   󰍭                 red: delilah.service isn't running
+   Tooltip: the last exchange in full (you / her), brain, private mode, spend.
+   Click: pick the brain (fuzzel menu).  Right-click: private mode on/off.
+
+custom/delilah-stop (argument "button"): a stop square, shown only while she
+is listening or talking. Click: she stops, now (delilah stop).
+
+Reads $XDG_RUNTIME_DIR/delilah-status.json (written by delilah.py) 4x a
+second, and ~/.config/delilah/settings.json for the brain. Icons need a Nerd
+Font. A Waybar config to start from:
+
+    "custom/delilah": {"exec": "~/.local/share/delilah/delilah-chip.py",
+                       "return-type": "json", "on-click": "~/.local/share/delilah/delilah-chip.py pick",
+                       "on-click-right": "~/.local/share/delilah/delilah-chip.py private"},
+    "custom/delilah-stop": {"exec": "~/.local/share/delilah/delilah-chip.py button",
+                            "return-type": "json", "on-click": "~/.local/share/delilah/delilah-chip.py stop"}
+
+(scripts/install.sh copies this file there and fills in DELILAH_HOME.)
+"""
+import datetime
+import html
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import time
+
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+STATUS = os.path.join(RUN, "delilah-status.json")
+SETTINGS = os.path.expanduser("~/.config/delilah/settings.json")
+USAGE = os.path.expanduser("~/.config/delilah/live-usage.json")
+HERE = os.environ.get("DELILAH_HOME") or os.path.expanduser("~/delilah")   # the repo
+LOCK = "\U000f033e"              # lock: private mode
+MIC, MIC_OFF, LIVE_ICON, STOP = "\U000f036c", "\U000f036d", "\U000f0439", "\U000f04db"
+#                                microphone  mic-off      record-rec    stop
+MODE_ICON = {"gaming": "\U000f0297", "focus": "\U000f05dd", "quiet": "\U000f009b"}
+#             gamepad-variant      bullseye             bell-off   (modes.py)
+WORK = ["\U000f051f", "\U000f06ad"]   # timer-sand / timer-sand-empty: flips while working
+STALE = 15 * 60                  # a "listening" older than this: idle
+TICKER = 34                      # characters of what's being said on the bar
+
+
+def read(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def running():
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet",
+                           "delilah.service"]).returncode == 0
+
+
+def talking(st):
+    """Is a line still being said? (about 2.6 words a second, plus a beat)"""
+    said, at = st.get("said", ""), st.get("said_at", 0)
+    return bool(said) and time.time() - at < len(said.split()) / 2.6 + 2.0
+
+
+def wrap(text, width=60):
+    return "\n".join(textwrap.wrap(text, width)) or ""
+
+
+def chip(alive):
+    if not alive:
+        return {"text": MIC_OFF, "class": "off",
+                "tooltip": "Delilah isn't running\n(systemctl --user start delilah)"}
+    st = read(STATUS, {})
+    conf = read(SETTINGS, {})
+    if st.get("deaf"):                 # stays until sound comes back (delilah.py mic_frames)
+        return {"text": MIC_OFF, "class": "off",
+                "tooltip": "%s can't hear you: the mic is sending silence (muted?)" % (conf.get("name") or "Delilah")}
+    brain = conf.get("brain", "local")
+    b = (conf.get("brains") or {}).get(brain, {})
+    private = bool(conf.get("private"))
+    on, cap = b.get("kind") == "realtime", float(b.get("cap", 1.0))
+    spent = float(read(USAGE, {}).get(datetime.date.today().isoformat(), 0.0))
+    state = st.get("state", "idle")
+    if time.time() - st.get("at", 0) > STALE:
+        state = "idle"
+    who = conf.get("name") or st.get("who") or "Delilah"
+    icon = LIVE_ICON if state == "live" else MIC
+    cls = {"live": "live", "listening": "listening"}.get(state, "idle")
+
+    work = st.get("working", "")
+    if work and time.time() - st.get("working_at", 0) < 120:
+        dots = "." * (1 + int(time.time() * 2.5) % 3)
+        text = "%s %s: %s%s" % (WORK[int(time.time()) % 2], who,
+                                html.escape(work.lower() if work != "Thinking" else "thinking"),
+                                dots.ljust(3, "\u2002"))
+        cls += " working"
+    elif talking(st) and state != "idle":
+        said = " ".join(st["said"].split())
+        tail = said if len(said) <= TICKER else "…" + said[-TICKER:].lstrip()
+        text = "%s %s: %s" % (icon, who, html.escape(tail))
+        cls += " talking"
+    elif state in ("live", "listening"):
+        text = "%s %s" % (icon, who)
+    else:
+        text = MIC + " " + html.escape(brain) + (" $%.2f" % spent if on and spent >= 0.005 else "")
+        if private:
+            text = LOCK + " " + html.escape(brain)
+            cls += " private"
+        if on:
+            cls += " on"
+        if st.get("mode") in MODE_ICON:
+            text = MODE_ICON[st["mode"]] + " " + text
+            cls += " mode-" + st["mode"]
+
+    lines = []
+    lines.append({"live": "%s: live OpenAI session open (this costs money)" % html.escape(who),
+                  "listening": "%s is listening" % who}.get(state, "Nobody's listening"))
+    if st.get("heard") or st.get("said"):
+        lines.append("")
+        if st.get("heard"):
+            lines.append("<b>You:</b> " + html.escape(wrap(st["heard"])))
+        if st.get("said"):
+            lines.append("<b>%s:</b> %s" % (html.escape(who), html.escape(wrap(st["said"]))))
+    lines.append("")
+    model = b.get("model", "")
+    if on and spent >= cap:
+        lines.append("Brain: live, but today's budget is used up ($%.2f of $%.2f): local until tomorrow" % (spent, cap))
+    elif on:
+        lines.append("Brain: live OpenAI voice, “hey %s” costs money ($%.2f of $%.2f today)" % (html.escape(who), spent, cap))
+    else:
+        lines.append("Brain: %s (%s)" % (html.escape(brain), html.escape(model)))
+    if st.get("mode") in MODE_ICON:
+        lines.append("%s mode: say “normal mode” or “what did I miss”" % st["mode"].capitalize())
+    if private:
+        lines.append("Private mode ON: nothing goes to a cloud AI")
+    lines.append("Click: pick the brain   Right-click: private mode %s" % ("off" if private else "on"))
+    return {"text": text, "class": cls.split(), "tooltip": "\n".join(lines)}
+
+
+def button(alive):
+    st = read(STATUS, {}) if alive else {}
+    state = st.get("state", "idle")
+    if time.time() - st.get("at", 0) > STALE:
+        state = "idle"
+    if state == "idle" and not talking(st) and not st.get("working"):
+        return {"text": "", "class": "hidden"}
+    who = read(SETTINGS, {}).get("name") or "Delilah"
+    return {"text": STOP, "class": "active",
+            "tooltip": "Stop %s now (stops talking and listening)" % who}
+
+
+def loop(make):
+    last, alive, checked = None, True, 0.0
+    while True:
+        if time.monotonic() - checked > 10:
+            alive, checked = running(), time.monotonic()
+        out = json.dumps(make(alive))
+        if out != last:
+            print(out, flush=True)
+            last = out
+        time.sleep(0.25)
+
+
+def delilah(*args):
+    return subprocess.run([HERE + "/.venv/bin/python", HERE + "/delilah.py", *args],
+                          cwd=HERE, capture_output=True, text=True)
+
+
+def pick():
+    """Click: a fuzzel menu of the brains set up; the pick is used from the
+    next thing said."""
+    conf = read(SETTINGS, {})
+    names = list((conf.get("brains") or {}).keys())
+    if not names:
+        return
+    cur = conf.get("brain")
+    menu = "\n".join(("● " if n == cur else "   ") + n for n in names)
+    got = subprocess.run(["fuzzel", "--dmenu", "--prompt", "brain: ", "--lines", str(len(names))],
+                         input=menu, capture_output=True, text=True).stdout.strip()
+    got = got.lstrip("● ").strip()
+    if got in names and got != cur:
+        out = delilah("brain", "use", got).stdout.strip()
+        subprocess.run(["notify-send", "-a", "Delilah", "-t", "3000", "Brain", out or got])
+
+
+def private():
+    on = read(SETTINGS, {}).get("private", False)
+    delilah("set", "private", "off" if on else "on")
+
+
+def stop():
+    delilah("stop")
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1:2]
+    if arg == ["pick"]:
+        pick()
+    elif arg == ["private"]:
+        private()
+    elif arg == ["stop"]:
+        stop()
+    elif arg == ["button"]:
+        loop(button)
+    else:
+        loop(chip)

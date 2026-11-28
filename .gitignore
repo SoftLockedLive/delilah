@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+kokoro/
+kws/
+speaker/
+*.bak*
+*.part
+
+# The pre-publication scrub notes name the private terms that were searched
+# for: they stay local, never committed.
+SCRUB-REPORT.md
