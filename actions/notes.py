@@ -117,7 +117,8 @@ def note_list(about=""):
 
 
 @action("Forget something the user asked you to remember.",
-        about="what to forget, or 'everything'")
+        about="what to forget, or 'everything'",
+        confirm=True)
 def note_forget(about):
     items = notes()
     if clean(about) in ("everything", "all of it", "it all", "all my notes"):

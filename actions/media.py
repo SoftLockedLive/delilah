@@ -25,7 +25,8 @@ def sinks():
 
 
 @action("Switch where sound plays.",
-        output="one of: " + ", ".join(sorted(AUDIO_KEYS) or ["headphones", "speakers"]))
+        output="one of: " + ", ".join(sorted(AUDIO_KEYS) or ["headphones", "speakers"]),
+        needs=("audio_outputs",))
 def audio_output(output):
     """settings "audio_outputs": {"headphones": "bluez_output", ...}: the
     spoken word, and a piece of the sink's name or description."""
@@ -42,7 +43,8 @@ def audio_output(output):
 
 
 @action("Change the volume.",
-        change="'up', 'down', 'mute', 'unmute', or a number 0-100 to set it")
+        change="'up', 'down', 'mute', 'unmute', or a number 0-100 to set it",
+        needs=("volume",))
 def volume(change):
     change = clean(str(change)).replace("%", "").replace(" percent", "")
     if change in ("mute", "unmute"):
@@ -60,7 +62,8 @@ def volume(change):
 
 
 @action("Control whatever music or video is playing.",
-        do="one of: play, pause, next, previous")
+        do="one of: play, pause, next, previous",
+        needs=("media",))
 def media(do):
     do = clean(do)
     if do not in ("play", "pause", "next", "previous"):

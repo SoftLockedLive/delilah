@@ -44,7 +44,8 @@ def heads_up(what, state):
 
 @action("Show or hide the words of texts and Discord messages on screen "
         "(hidden by default so people near the PC can't read them).",
-        state="'show' or 'hide'")
+        state="'show' or 'hide'",
+        needs=("notifications",))
 def show_texts(state):
     """mako's "show-texts" mode (README "Private texts" has the mako config)."""
     show = clean(state) in ("show", "on", "yes")
@@ -244,7 +245,8 @@ def switch_brain(which):
 
 @action("Open your own settings (name, voice, brains, skills, memory, "
         "history) on the PC.",
-        tab="optional: brains, skills, you, history")
+        tab="optional: brains, skills, you, history",
+        needs=("desktop",))
 def open_page(tab=""):
     """settings "commands": {"settings_page": ...} if you have a page of your
     own (webapi.py is a backend for one; the tab name is added on the end);
@@ -284,7 +286,8 @@ def private_mode(state):
 NAME_OK = re.compile(r"^[a-z][a-z' -]{1,20}$")
 
 
-@action("(rules only) Change your name (asks first).", name="the new name")
+@action("(rules only) Change your name (asks first).", name="the new name",
+        confirm=True)
 def rename(name):
     name = clean(name).strip()
     if not NAME_OK.match(name) or len(name.split()) > 2:
@@ -332,7 +335,8 @@ def use_skill(name):
         "to them and only saved after they say yes.",
         name="a short name, like movie-time",
         when="when to use it, in a sentence (the phrases they will say)",
-        steps="the steps, numbered, each one thing you can do with your tools")
+        steps="the steps, numbered, each one thing you can do with your tools",
+        confirm=True)
 def save_skill(name, when, steps):
     import skills
     steps = steps.strip()
@@ -365,7 +369,8 @@ def recall(about="", when=""):
         "Only when they ask you to ('add that to what you know about me'). "
         "Read back first; saved after their yes. For a one-off reminder use "
         "note_add instead.",
-        fact="the fact, as one short sentence about the user")
+        fact="the fact, as one short sentence about the user",
+        confirm=True)
 def about_me(fact):
     fact = re.sub(r"\s+", " ", fact).strip().rstrip(".") + "."
     PENDING.update(kind="about me", text=fact, at=time.monotonic())

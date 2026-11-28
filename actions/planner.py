@@ -123,7 +123,8 @@ def spoken_when(day, at):
 
 @action("Add an event to the user's calendar. Asks the user to confirm.",
         what="the event name, e.g. 'forgotten carols'",
-        when="when, in the user's words, e.g. 'tonight at 5' or 'friday at 3pm'")
+        when="when, in the user's words, e.g. 'tonight at 5' or 'friday at 3pm'",
+        needs=("planner",), confirm=True)
 def add_event(what, when=""):
     provider("add_event")
     said = " ".join(x for x in (what, when) if x and x.strip())
@@ -162,7 +163,8 @@ def day_of(text):
 
 
 @action("Say what is on the user's calendar on a day.",
-        day="optional: today, tomorrow, or a weekday name")
+        day="optional: today, tomorrow, or a weekday name",
+        needs=("planner",))
 def schedule(day="today"):
     brief = _brief()
     date, spoken = day_of(day)
@@ -193,7 +195,8 @@ def schedule(day="today"):
 
 
 @action("Say what school work is due soon, missing or past due. Use for "
-        "homework, assignments, 'what's due', 'what should I work on'.")
+        "homework, assignments, 'what's due', 'what should I work on'.",
+        needs=("planner",))
 def homework():
     brief = _brief()
     today = datetime.date.today()
@@ -219,7 +222,8 @@ def homework():
     return "School work", "\n".join(lines[:8]), say
 
 
-@action("Say the user's current class grades.")
+@action("Say the user's current class grades.",
+        needs=("planner",))
 def grades():
     try:
         seen = dict(provider("grades").grades())
@@ -275,7 +279,8 @@ def spoken_reminder(d, text, repeats):
 
 @action("Say the reminders the user has set in their calendar app. Use for "
         "'what are my reminders', 'did my reminder save', 'check that reminder'.",
-        about="optional: words from the reminder, e.g. 'email'")
+        about="optional: words from the reminder, e.g. 'email'",
+        needs=("planner",))
 def reminders(about=""):
     found = planner_reminders(about)
     if not found:
@@ -287,7 +292,8 @@ def reminders(about=""):
 
 
 @action("Say what the user's next seven days look like: calendar events and school work "
-        "due, day by day. For 'what does my week look like', 'what's coming up this week'.")
+        "due, day by day. For 'what does my week look like', 'what's coming up this week'.",
+        needs=("planner",))
 def week():
     """Built by code from the provider's calendar and school work: no model
     writes it, so nothing is made up."""
@@ -387,7 +393,8 @@ def _check_mail(days):
 
 @action("Check the user's email inbox (read-only) and say what's new and what looks "
         "important. For 'check my email', 'any new email', 'what's in my inbox'.",
-        days="optional: how many days back, default 1")
+        days="optional: how many days back, default 1",
+        needs=("planner", "email"))
 def email_digest(days="1"):
     provider("email")
     try:

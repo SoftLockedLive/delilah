@@ -11,6 +11,8 @@ are settings (settings.py, ~/.config/delilah/settings.json).
     delilah listen           tell the running service to listen now (keybind)
     delilah stop             make whoever is talking/listening stop (Waybar button)
     delilah check            what is installed, found and reachable (first run)
+    delilah actions [--json] everything she can do, what each needs, and
+                             whether this PC has it (--json: docs/actions.json format)
     delilah settings         name, personality, voice, brain (see brainconf.py)
     delilah set name NAME    also: set personality / voice / private
     delilah brain [list|use NAME|add ...|test]   what she thinks with
@@ -1214,6 +1216,27 @@ def check():
     return 1 if bad else 0
 
 
+def list_actions(as_json=False):
+    """`delilah actions`: the action registry with what each one needs
+    (commands.CAPABILITIES) and whether this device has it."""
+    import json
+    spec = commands.actions_spec()
+    if as_json:
+        print(json.dumps(spec, indent=1, ensure_ascii=False))
+        return
+    have, off = commands.device_caps(), commands.not_set_up()
+    for a in spec["actions"]:
+        flags = "".join((" asks first" if a["confirm"] else "",
+                         " leaves the PC" if a["sends_off_device"] else "",
+                         " (plugin)" if a.get("plugin") else ""))
+        print("  %s %-18s needs %-22s%s" % ("--" if a["name"] in off else "ok",
+              a["name"], ", ".join(a["needs"]) or "-", flags))
+    print("this device has: %s" % ", ".join(c for c in spec["capabilities"] if c in have))
+    missing = [c for c in spec["capabilities"] if c not in have]
+    if missing:
+        print("not here: %s" % ", ".join(missing))
+
+
 def serve_web_only():
     """`delilah web serve`: the web server with her ears and voice loaded but
     no microphone, no wake word, no heads-ups. For trying the phone app or
@@ -1286,6 +1309,8 @@ def main():
         signal_service(signal.SIGUSR2)
     elif mode == "check":
         sys.exit(check())
+    elif mode == "actions":
+        list_actions("--json" in sys.argv[2:])
     elif mode == "pair":
         import webserver
         sys.exit(webserver.cli_pair(sys.argv[2:]))

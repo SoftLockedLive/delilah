@@ -32,7 +32,8 @@ def theme_names():
 
 # (wording kept exactly: changing this description made the small model
 # mis-pick tools for unrelated requests)
-@action("Switch the desktop's colour theme.", name="the theme's name")
+@action("Switch the desktop's colour theme.", name="the theme's name",
+        needs=("theme",))
 def theme(name=""):
     if not clean(name or ""):
         return "Which theme? There's %s." % ", ".join(theme_names())
@@ -46,7 +47,8 @@ def theme(name=""):
     return "Theme: " + close[0]
 
 
-@action("Turn the PC's RGB lights on or off.", state="'on' or 'off'")
+@action("Turn the PC's RGB lights on or off.", state="'on' or 'off'",
+        needs=("lights",))
 def lights(state):
     state = clean(state)
     if state not in ("on", "off"):
@@ -58,7 +60,8 @@ def lights(state):
     return "Lights " + state
 
 
-@action("Bedtime: turn the screens off and lock the PC.")
+@action("Bedtime: turn the screens off and lock the PC.",
+        needs=("desktop",))
 def goodnight():
     cmd = user_command("bedtime")
     if cmd:
@@ -70,7 +73,8 @@ def goodnight():
     return "Goodnight"
 
 
-@action("Lock the screen (without turning the screens off).")
+@action("Lock the screen (without turning the screens off).",
+        needs=("desktop",))
 def lock():
     cmd = user_command("lock") or ["loginctl", "lock-session"]
     sh(*cmd, wait=False)

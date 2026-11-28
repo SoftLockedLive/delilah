@@ -77,7 +77,8 @@ def mc_ping(host, port):
         return None
 
 
-@action("Say whether the Minecraft servers are running and who is playing.")
+@action("Say whether the Minecraft servers are running and who is playing.",
+        needs=("minecraft",))
 def minecraft_status():
     servers = mc_servers()
     if not servers:
@@ -129,7 +130,8 @@ def time_now():
         "'find ... online', or 'search youtube/amazon/maps/... for'.",
         query="what to search for",
         site="optional: one of " + ", ".join(SEARCH) + " (default web)",
-        where="optional: where to put the window, e.g. 'right monitor'")
+        where="optional: where to put the window, e.g. 'right monitor'",
+        needs=("desktop",), sends_off_device=True)
 def web_search(query, site="web", where=None):
     site = clean(site or "web")
     site = {"google": "web", "the web": "web", "internet": "web",
@@ -148,7 +150,8 @@ def web_search(query, site="web", where=None):
 
 @action("Look a person, place or thing up on Wikipedia and read out a short "
         "summary. Use for 'who is', 'tell me about', 'look up'.",
-        topic="the person, place or thing")
+        topic="the person, place or thing",
+        needs=("web",), sends_off_device=True)
 def look_up(topic):
     topic = topic.strip(" .?!")
     api = "https://en.wikipedia.org/w/api.php?format=json&action=query"
@@ -260,7 +263,8 @@ def weather_nws(tomorrow):
     return line + "."
 
 
-@action("Tell the weather forecast.", day="'today' or 'tomorrow'")
+@action("Tell the weather forecast.", day="'today' or 'tomorrow'",
+        needs=("web",))
 def weather(day="today"):
     tomorrow = "tomorrow" in clean(day or "")
     try:

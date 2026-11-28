@@ -360,7 +360,24 @@ cloud brain later.
   as you wrote them; a brain can trigger them but not change them.
 
 To add an action: write an `@action` function in the right `actions/*.py`,
-then (optionally) a rule in `commands.RULES`.
+then (optionally) a rule in `commands.RULES`. Say what it needs and how it
+behaves in the decorator (plugins too):
+
+```python
+@action("Control whatever music or video is playing.",
+        do="one of: play, pause, next, previous",
+        needs=("media",),          # capabilities it can't work without
+        confirm=False,             # True: she asks first (texts, events, ...)
+        sends_off_device=False)    # True: what was said leaves the PC (a text, a web query, Claude)
+```
+
+The capability names are a short fixed list (`commands.CAPABILITIES`):
+desktop, windows, keyboard, screen, media, volume, audio_outputs,
+notifications, phone_link, planner, email, web, claude, lights, theme,
+minecraft. An action whose needs this PC doesn't have is never offered to a
+brain (`delilah actions` shows which). `docs/actions.json` is the whole
+registry as data for the phone app; regenerate it with
+`.venv/bin/python tests/test_actions_json.py --write` after changing an action.
 
 ## Desktop-specific parts
 
@@ -383,6 +400,7 @@ then (optionally) a rule in `commands.RULES`.
 ```
 delilah run                  the service (systemd runs this)
 delilah check                what's installed, found and reachable
+delilah actions [--json]     every action, what it needs, whether this PC has it
 delilah say "TEXT"           act on TEXT as if it was heard
 delilah dry "TEXT"           only print what it WOULD do
 delilah announce "TEXT"      say TEXT and show it
@@ -420,6 +438,10 @@ the web server runs one per paired phone.
   actions you haven't set up are skipped.
 - `.venv/bin/python tests/skilleval.py [BRAIN]`: skills, learning a skill,
   recall, the profile.
+- `.venv/bin/python -m unittest discover -s tests -p 'test_*.py'`: no mic,
+  no network, no brain, default settings in a throwaway HOME. The rules
+  against `tests/phrases.json` (which the phone app's rules share),
+  `docs/actions.json` being current, the actions' metadata.
 
 ## Files
 

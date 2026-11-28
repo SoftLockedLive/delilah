@@ -189,7 +189,8 @@ def send_window(address, ws):
 @action("Open (launch) an application or a well-known website.",
         app="the app or site name, e.g. steam, discord, firefox, youtube",
         where="optional: where to put it, e.g. 'right monitor', "
-              "'left monitor', 'other monitor', 'workspace 3'")
+              "'left monitor', 'other monitor', 'workspace 3'",
+        needs=("desktop",))
 def open_app(app, where=None):
     ws = place_workspace(where)
     onto = " on " + place_words(where) if ws else ""
@@ -231,7 +232,8 @@ def open_app(app, where=None):
     return "Opening %s%s" % (name, onto)
 
 
-@action("Close an application's window.", app="the app's name")
+@action("Close an application's window.", app="the app's name",
+        needs=("desktop",))
 def close_app(app):
     if not on_hyprland():
         # elsewhere: ask the program itself to quit (SIGTERM by name)
@@ -255,7 +257,8 @@ def close_app(app):
 @action("Move a window to another monitor or workspace.",
         app="the app's name, or 'this' for the window in focus",
         where="'right monitor', 'left monitor', 'other monitor' or "
-              "'workspace 3'")
+              "'workspace 3'",
+        needs=("windows",))
 def move_window(app, where):
     ws = place_workspace(where)
     if ws is None:
@@ -274,7 +277,8 @@ def move_window(app, where):
     return "Moved %s to %s" % (target, place_words(where))
 
 
-@action("Close an application and open it again.", app="the app's name")
+@action("Close an application and open it again.", app="the app's name",
+        needs=("desktop",))
 def restart_app(app):
     name, desktop_id = find_app(app)
     hits = windows_of(app)
@@ -291,7 +295,8 @@ def restart_app(app):
 
 @action("Swap the places of two open windows (each goes to the other's "
         "monitor or workspace).",
-        first="one app's name", second="the other app's name")
+        first="one app's name", second="the other app's name",
+        needs=("windows",))
 def swap_windows(first, second):
     def strip(x):
         return re.sub(r"^(the|my) |s? (window|tab|tabbing|place)s?$|s$", "",
@@ -317,7 +322,8 @@ def swap_windows(first, second):
 
 
 @action("Put two open windows next to each other on the same screen.",
-        first="one app's name", second="the other app's name")
+        first="one app's name", second="the other app's name",
+        needs=("windows",))
 def side_by_side(first, second):
     def strip(x):
         return re.sub(r"^(the|my) |s? (window|tab)s?$", "", clean(x)) or clean(x)
@@ -373,7 +379,8 @@ def press(*keys):
 
 
 @action("Type text into the window the user is using, as if they typed it.",
-        text="the text to type", enter="optional: 'yes' to press Enter after")
+        text="the text to type", enter="optional: 'yes' to press Enter after",
+        needs=("keyboard",))
 def type_text(text, enter=""):
     said = _as_said(r"\btype(?: out| in| this)?[,:]?\s+(.+)$")
     text = said if clean(said) else text
@@ -409,7 +416,8 @@ def type_text(text, enter=""):
 
 
 @action("Press a key in the window the user is using.",
-        key="'enter', 'tab', 'escape', 'space' or 'backspace'")
+        key="'enter', 'tab', 'escape', 'space' or 'backspace'",
+        needs=("keyboard",))
 def press_key(key):
     names = {"enter": "ENTER", "return": "ENTER", "tab": "TAB",
              "escape": "ESC", "space": "SPACE", "backspace": "BACKSPACE"}
@@ -421,7 +429,8 @@ def press_key(key):
 
 @action("Look at (focus) another monitor or workspace.",
         where="'right monitor', 'left monitor', 'other monitor' or "
-              "'workspace 3'")
+              "'workspace 3'",
+        needs=("windows",))
 def go_to_place(where):
     ws = place_workspace(where)
     if ws is None:
@@ -430,7 +439,8 @@ def go_to_place(where):
     return None
 
 
-@action("Go to a numbered workspace (1-10).", number_="the workspace number")
+@action("Go to a numbered workspace (1-10).", number_="the workspace number",
+        needs=("windows",))
 def workspace(number_):
     n = number(number_)
     if not 1 <= n <= 10:
@@ -439,7 +449,8 @@ def workspace(number_):
     return "Workspace %d" % n
 
 
-@action("Take a screenshot of the current monitor.")
+@action("Take a screenshot of the current monitor.",
+        needs=("screen",))
 def screenshot():
     """The focused monitor (grim; Hyprland tells which one) into ~/Pictures."""
     folder = os.path.join(HOME, "Pictures")
@@ -454,7 +465,8 @@ def screenshot():
 # --- files, windows, the PC --------------------------------------------------
 
 @action("Find a file or folder in the home folder by name and show it in "
-        "the file manager.", name="part of the file's name")
+        "the file manager.", name="part of the file's name",
+        needs=("desktop",))
 def find_file(name):
     words = clean(name).split()
     if not words:
@@ -481,7 +493,8 @@ def find_file(name):
 
 
 @action("Do something to the window in focus.",
-        do="one of: fullscreen, close, other monitor")
+        do="one of: fullscreen, close, other monitor",
+        needs=("windows",))
 def window(do):
     do = clean(do)
     if "full" in do:

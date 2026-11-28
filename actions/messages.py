@@ -52,7 +52,8 @@ def offer_text(job):
         exact="optional, usually EMPTY: only when the user dictates the "
               "literal words to send ('tell him exactly: be there at 7', "
               "'text her: on my way'). For 'ask Sam what he's up to' leave "
-              "it empty: the text is written in the user's style for them")
+              "it empty: the text is written in the user's style for them",
+        needs=("phone_link",), confirm=True, sends_off_device=True)
 def text_person(words, exact=""):
     words = re.sub(r"<3|[^\w\s',.?!-]", " ", words)      # no hearts in the name or text
     exact = (exact or "").strip()

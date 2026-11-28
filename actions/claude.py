@@ -39,7 +39,8 @@ def summarize(text):
 @action("Read out the last message Claude Code (the coding assistant in the "
         "terminal) wrote. Only when the user mentions Claude or 'the last "
         "message'.",
-        how="optional: 'full' to read all of it, 'summary' for the gist")
+        how="optional: 'full' to read all of it, 'summary' for the gist",
+        needs=("claude",))
 def read_claude(how="full"):
     # the session she just said was done, when there was one lately
     done = claudecode.LAST_DONE
@@ -68,7 +69,8 @@ def _send_to_claude(message):
 @action("Send a message (a prompt) to Claude Code, the coding assistant in "
         "the terminal. Only when the user explicitly says to tell, ask or "
         "message Claude.",
-        message="optional: what to tell Claude, in the user's words")
+        message="optional: what to tell Claude, in the user's words",
+        needs=("claude",), sends_off_device=True)
 def tell_claude(message=""):
     # The model once took "Ask Sam what she's doing" for a message to
     # Claude and typed it into the terminal. Without Claude (or the

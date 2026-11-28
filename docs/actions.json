@@ -1,0 +1,1080 @@
+{
+ "version": 1,
+ "capabilities": {
+  "desktop": "a desktop session: start and close apps, open websites, lock the screen, show files",
+  "windows": "move and place windows, workspaces (Hyprland today)",
+  "keyboard": "type text and press keys in the focused window",
+  "screen": "take a screenshot of the screen",
+  "media": "play, pause and skip whatever music or video is playing",
+  "volume": "change and mute the volume",
+  "audio_outputs": "switch where sound plays (settings \"audio_outputs\")",
+  "notifications": "the notification daemon's list and modes (mako)",
+  "phone_link": "texts through the paired phone (KDE Connect)",
+  "planner": "calendar, school work, grades, reminders (settings \"planner\")",
+  "email": "the planner provider can read the inbox",
+  "web": "she fetches things from the internet herself",
+  "claude": "Claude Code on this PC",
+  "lights": "RGB lights (settings \"commands\": lights_on / lights_off)",
+  "theme": "desktop themes (settings \"commands\": theme_set)",
+  "minecraft": "Minecraft servers to ask (settings \"minecraft_servers\")"
+ },
+ "actions": [
+  {
+   "name": "open_app",
+   "description": "Open (launch) an application or a well-known website.",
+   "params": {
+    "app": {
+     "description": "the app or site name, e.g. steam, discord, firefox, youtube",
+     "optional": false
+    },
+    "where": {
+     "description": "optional: where to put it, e.g. 'right monitor', 'left monitor', 'other monitor', 'workspace 3'",
+     "optional": true
+    }
+   },
+   "needs": [
+    "desktop"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "close_app",
+   "description": "Close an application's window.",
+   "params": {
+    "app": {
+     "description": "the app's name",
+     "optional": false
+    }
+   },
+   "needs": [
+    "desktop"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "move_window",
+   "description": "Move a window to another monitor or workspace.",
+   "params": {
+    "app": {
+     "description": "the app's name, or 'this' for the window in focus",
+     "optional": false
+    },
+    "where": {
+     "description": "'right monitor', 'left monitor', 'other monitor' or 'workspace 3'",
+     "optional": false
+    }
+   },
+   "needs": [
+    "windows"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "restart_app",
+   "description": "Close an application and open it again.",
+   "params": {
+    "app": {
+     "description": "the app's name",
+     "optional": false
+    }
+   },
+   "needs": [
+    "desktop"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "swap_windows",
+   "description": "Swap the places of two open windows (each goes to the other's monitor or workspace).",
+   "params": {
+    "first": {
+     "description": "one app's name",
+     "optional": false
+    },
+    "second": {
+     "description": "the other app's name",
+     "optional": false
+    }
+   },
+   "needs": [
+    "windows"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": false,
+   "hidden_from": []
+  },
+  {
+   "name": "side_by_side",
+   "description": "Put two open windows next to each other on the same screen.",
+   "params": {
+    "first": {
+     "description": "one app's name",
+     "optional": false
+    },
+    "second": {
+     "description": "the other app's name",
+     "optional": false
+    }
+   },
+   "needs": [
+    "windows"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": false,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "type_text",
+   "description": "Type text into the window the user is using, as if they typed it.",
+   "params": {
+    "text": {
+     "description": "the text to type",
+     "optional": false
+    },
+    "enter": {
+     "description": "optional: 'yes' to press Enter after",
+     "optional": true
+    }
+   },
+   "needs": [
+    "keyboard"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "press_key",
+   "description": "Press a key in the window the user is using.",
+   "params": {
+    "key": {
+     "description": "'enter', 'tab', 'escape', 'space' or 'backspace'",
+     "optional": false
+    }
+   },
+   "needs": [
+    "keyboard"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "minecraft_status",
+   "description": "Say whether the Minecraft servers are running and who is playing.",
+   "params": {},
+   "needs": [
+    "minecraft"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "add_event",
+   "description": "Add an event to the user's calendar. Asks the user to confirm.",
+   "params": {
+    "what": {
+     "description": "the event name, e.g. 'forgotten carols'",
+     "optional": false
+    },
+    "when": {
+     "description": "when, in the user's words, e.g. 'tonight at 5' or 'friday at 3pm'",
+     "optional": false
+    }
+   },
+   "needs": [
+    "planner"
+   ],
+   "confirm": true,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "go_to_place",
+   "description": "Look at (focus) another monitor or workspace.",
+   "params": {
+    "where": {
+     "description": "'right monitor', 'left monitor', 'other monitor' or 'workspace 3'",
+     "optional": false
+    }
+   },
+   "needs": [
+    "windows"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "audio_output",
+   "description": "Switch where sound plays.",
+   "params": {
+    "output": {
+     "description": "one of: headphones, speakers",
+     "optional": false
+    }
+   },
+   "needs": [
+    "audio_outputs"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "volume",
+   "description": "Change the volume.",
+   "params": {
+    "change": {
+     "description": "'up', 'down', 'mute', 'unmute', or a number 0-100 to set it",
+     "optional": false
+    }
+   },
+   "needs": [
+    "volume"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "media",
+   "description": "Control whatever music or video is playing.",
+   "params": {
+    "do": {
+     "description": "one of: play, pause, next, previous",
+     "optional": false
+    }
+   },
+   "needs": [
+    "media"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "theme",
+   "description": "Switch the desktop's colour theme.",
+   "params": {
+    "name": {
+     "description": "the theme's name",
+     "optional": false
+    }
+   },
+   "needs": [
+    "theme"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "lights",
+   "description": "Turn the PC's RGB lights on or off.",
+   "params": {
+    "state": {
+     "description": "'on' or 'off'",
+     "optional": false
+    }
+   },
+   "needs": [
+    "lights"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "goodnight",
+   "description": "Bedtime: turn the screens off and lock the PC.",
+   "params": {},
+   "needs": [
+    "desktop"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "workspace",
+   "description": "Go to a numbered workspace (1-10).",
+   "params": {
+    "number_": {
+     "description": "the workspace number",
+     "optional": false
+    }
+   },
+   "needs": [
+    "windows"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "screenshot",
+   "description": "Take a screenshot of the current monitor.",
+   "params": {},
+   "needs": [
+    "screen"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "timer",
+   "description": "Start a countdown timer that notifies when it ends.",
+   "params": {
+    "amount": {
+     "description": "how many",
+     "optional": false
+    },
+    "unit": {
+     "description": "seconds, minutes or hours",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "time_now",
+   "description": "Tell the current time and date.",
+   "params": {},
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "web_search",
+   "description": "Search the web in the browser. Use for 'search for', 'google', 'find ... online', or 'search youtube/amazon/maps/... for'.",
+   "params": {
+    "query": {
+     "description": "what to search for",
+     "optional": false
+    },
+    "site": {
+     "description": "optional: one of web, youtube, images, maps, wikipedia, amazon, reddit, github, twitch, spotify (default web)",
+     "optional": true
+    },
+    "where": {
+     "description": "optional: where to put the window, e.g. 'right monitor'",
+     "optional": true
+    }
+   },
+   "needs": [
+    "desktop"
+   ],
+   "confirm": false,
+   "sends_off_device": true,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "look_up",
+   "description": "Look a person, place or thing up on Wikipedia and read out a short summary. Use for 'who is', 'tell me about', 'look up'.",
+   "params": {
+    "topic": {
+     "description": "the person, place or thing",
+     "optional": false
+    }
+   },
+   "needs": [
+    "web"
+   ],
+   "confirm": false,
+   "sends_off_device": true,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "weather",
+   "description": "Tell the weather forecast.",
+   "params": {
+    "day": {
+     "description": "'today' or 'tomorrow'",
+     "optional": false
+    }
+   },
+   "needs": [
+    "web"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "schedule",
+   "description": "Say what is on the user's calendar on a day.",
+   "params": {
+    "day": {
+     "description": "optional: today, tomorrow, or a weekday name",
+     "optional": true
+    }
+   },
+   "needs": [
+    "planner"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "homework",
+   "description": "Say what school work is due soon, missing or past due. Use for homework, assignments, 'what's due', 'what should I work on'.",
+   "params": {},
+   "needs": [
+    "planner"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "grades",
+   "description": "Say the user's current class grades.",
+   "params": {},
+   "needs": [
+    "planner"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "reminders",
+   "description": "Say the reminders the user has set in their calendar app. Use for 'what are my reminders', 'did my reminder save', 'check that reminder'.",
+   "params": {
+    "about": {
+     "description": "optional: words from the reminder, e.g. 'email'",
+     "optional": true
+    }
+   },
+   "needs": [
+    "planner"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "note_add",
+   "description": "Remember something the user tells you to remember.",
+   "params": {
+    "text": {
+     "description": "what to remember",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "note_list",
+   "description": "Say what the user asked you to remember.",
+   "params": {
+    "about": {
+     "description": "optional: the topic",
+     "optional": true
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "note_forget",
+   "description": "Forget something the user asked you to remember.",
+   "params": {
+    "about": {
+     "description": "what to forget, or 'everything'",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": true,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "heads_up",
+   "description": "Turn your own heads-ups on or off.",
+   "params": {
+    "what": {
+     "description": "'calendar', 'downloads', 'claude' or 'notifications'",
+     "optional": false
+    },
+    "state": {
+     "description": "'on' or 'off'",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
+  },
+  {
+   "name": "show_texts",
+   "description": "Show or hide the words of texts and Discord messages on screen (hidden by default so people near the PC can't read them).",
+   "params": {
+    "state": {
+     "description": "'show' or 'hide'",
+     "optional": false
+    }
+   },
+   "needs": [
+    "notifications"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "set_mode",
+   "description": "Notification mode, how much you interrupt the user: 'gaming' (no pop-ups, ask before reading messages, Claude kept for later), 'focus' (messages kept for later), 'quiet' (say nothing unasked), 'normal'; or 'status' to say which is on.",
+   "params": {
+    "mode": {
+     "description": "'gaming', 'focus', 'quiet', 'normal' or 'status'",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "missed",
+   "description": "Say what the user missed while a gaming, focus or quiet mode held things back (messages, Claude finishing, downloads).",
+   "params": {},
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "my_voice",
+   "description": "Voice recognition: learn the user's voice, forget it, or choose whether to listen only to them.",
+   "params": {
+    "do": {
+     "description": "'learn', 'forget', 'me', 'everyone' or 'status'",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
+  },
+  {
+   "name": "read_claude",
+   "description": "Read out the last message Claude Code (the coding assistant in the terminal) wrote. Only when the user mentions Claude or 'the last message'.",
+   "params": {
+    "how": {
+     "description": "optional: 'full' to read all of it, 'summary' for the gist",
+     "optional": true
+    }
+   },
+   "needs": [
+    "claude"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "tell_claude",
+   "description": "Send a message (a prompt) to Claude Code, the coding assistant in the terminal. Only when the user explicitly says to tell, ask or message Claude.",
+   "params": {
+    "message": {
+     "description": "optional: what to tell Claude, in the user's words",
+     "optional": true
+    }
+   },
+   "needs": [
+    "claude"
+   ],
+   "confirm": false,
+   "sends_off_device": true,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "text_person",
+   "description": "(rules only) Text someone from the user's phone, written the way the user texts them; always asks before sending.",
+   "params": {
+    "words": {
+     "description": "the name as they said it, then what to tell them, in plain words (no emoji or symbols)",
+     "optional": false
+    },
+    "exact": {
+     "description": "optional, usually EMPTY: only when the user dictates the literal words to send ('tell him exactly: be there at 7', 'text her: on my way'). For 'ask Sam what he's up to' leave it empty: the text is written in the user's style for them",
+     "optional": true
+    }
+   },
+   "needs": [
+    "phone_link"
+   ],
+   "confirm": true,
+   "sends_off_device": true,
+   "rule": true,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "chat",
+   "description": "(internal) instant small-talk replies",
+   "params": {
+    "kind": {
+     "description": "which reply",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
+  },
+  {
+   "name": "good_morning",
+   "description": "Good-morning rundown: greeting, weather, calendar and school work.",
+   "params": {},
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "find_file",
+   "description": "Find a file or folder in the home folder by name and show it in the file manager.",
+   "params": {
+    "name": {
+     "description": "part of the file's name",
+     "optional": false
+    }
+   },
+   "needs": [
+    "desktop"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "window",
+   "description": "Do something to the window in focus.",
+   "params": {
+    "do": {
+     "description": "one of: fullscreen, close, other monitor",
+     "optional": false
+    }
+   },
+   "needs": [
+    "windows"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "lock",
+   "description": "Lock the screen (without turning the screens off).",
+   "params": {},
+   "needs": [
+    "desktop"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "pc_status",
+   "description": "Report how the PC is doing: CPU and GPU temperature and load, memory in use.",
+   "params": {},
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "calculate",
+   "description": "Work out simple arithmetic with two numbers.",
+   "params": {
+    "a": {
+     "description": "first number",
+     "optional": false
+    },
+    "op": {
+     "description": "plus, minus, times or divided by",
+     "optional": false
+    },
+    "b": {
+     "description": "second number",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "switch_brain",
+   "description": "(rules only) Switch which brain (AI model) you think with.",
+   "params": {
+    "which": {
+     "description": "the brain's name: local, openai, live, or another one set up",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
+  },
+  {
+   "name": "open_page",
+   "description": "Open your own settings (name, voice, brains, skills, memory, history) on the PC.",
+   "params": {
+    "tab": {
+     "description": "optional: brains, skills, you, history",
+     "optional": true
+    }
+   },
+   "needs": [
+    "desktop"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
+  },
+  {
+   "name": "live_mode",
+   "description": "(rules only) Switch live mode (OpenAI's realtime voice) on or off.",
+   "params": {
+    "state": {
+     "description": "'on' or 'off'",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
+  },
+  {
+   "name": "private_mode",
+   "description": "(rules only) Private mode on or off: nothing said goes to a cloud AI.",
+   "params": {
+    "state": {
+     "description": "'on' or 'off'",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
+  },
+  {
+   "name": "rename",
+   "description": "(rules only) Change your name (asks first).",
+   "params": {
+    "name": {
+     "description": "the new name",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": true,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
+  },
+  {
+   "name": "use_skill",
+   "description": "Follow one of your skills (saved step-by-step recipes; their names and when to use them are listed in your instructions). Returns the steps: then carry them out with your other tools, in order.",
+   "params": {
+    "name": {
+     "description": "the skill's name",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": false,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "save_skill",
+   "description": "Save a NEW skill the user is teaching you ('learn a new skill', 'when I say X, do Y', 'from now on movie time means ...'). It is read back to them and only saved after they say yes.",
+   "params": {
+    "name": {
+     "description": "a short name, like movie-time",
+     "optional": false
+    },
+    "when": {
+     "description": "when to use it, in a sentence (the phrases they will say)",
+     "optional": false
+    },
+    "steps": {
+     "description": "the steps, numbered, each one thing you can do with your tools",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": true,
+   "sends_off_device": false,
+   "rule": false,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "recall",
+   "description": "Look back at what you and the user said in earlier conversations ('what did we talk about yesterday', 'what was that game you suggested', 'did I tell you about...'). Returns the matching lines.",
+   "params": {
+    "about": {
+     "description": "optional: what to look for (the topic words); leave out for the latest talk",
+     "optional": true
+    },
+    "when": {
+     "description": "optional: today, yesterday, this week, this month",
+     "optional": true
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": false,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "about_me",
+   "description": "Add a lasting fact about who the user is to your profile of them (USER.md): their school, people in their life, likes and dislikes. Only when they ask you to ('add that to what you know about me'). Read back first; saved after their yes. For a one-off reminder use note_add instead.",
+   "params": {
+    "fact": {
+     "description": "the fact, as one short sentence about the user",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": true,
+   "sends_off_device": false,
+   "rule": false,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "hush",
+   "description": "Stop talking and stop listening.",
+   "params": {},
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent"
+   ]
+  },
+  {
+   "name": "brain",
+   "description": "Switch which model Delilah thinks with.",
+   "params": {
+    "mode": {
+     "description": "'high' or 'normal'",
+     "optional": false
+    }
+   },
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
+  },
+  {
+   "name": "ask_higher_model",
+   "description": "Ask the bigger, smarter model a hard question. Only when the user explicitly says to ask the big/smart/higher model or to think harder.",
+   "params": {
+    "question": {
+     "description": "optional: the user's question, keeping every name and place exactly as they said it",
+     "optional": true
+    }
+   },
+   "needs": [
+    "claude"
+   ],
+   "confirm": false,
+   "sends_off_device": true,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "look",
+   "description": "Look at the user's screen and answer a question about it.",
+   "params": {
+    "question": {
+     "description": "optional: what they want to know about it",
+     "optional": true
+    }
+   },
+   "needs": [
+    "screen",
+    "claude"
+   ],
+   "confirm": false,
+   "sends_off_device": true,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
+  },
+  {
+   "name": "week",
+   "description": "Say what the user's next seven days look like: calendar events and school work due, day by day. For 'what does my week look like', 'what's coming up this week'.",
+   "params": {},
+   "needs": [
+    "planner"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "email_digest",
+   "description": "Check the user's email inbox (read-only) and say what's new and what looks important. For 'check my email', 'any new email', 'what's in my inbox'.",
+   "params": {
+    "days": {
+     "description": "optional: how many days back, default 1",
+     "optional": true
+    }
+   },
+   "needs": [
+    "planner",
+    "email"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  }
+ ]
+}

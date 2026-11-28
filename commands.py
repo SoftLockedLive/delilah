@@ -165,12 +165,55 @@ class Offline(Sorry):
     mode's on", not another guess at a different action."""
 
 
-def action(description, **params):
+# What a device may have for actions to use. An action names the ones it
+# needs (@action(..., needs=(...))); one whose needs this device doesn't
+# have is never offered to a brain (device_caps(), not_set_up()). A small
+# fixed list on purpose: the phone app and docs/actions.json read the same
+# names. needs=() means it works anywhere Delilah runs.
+CAPABILITIES = {
+    "desktop": "a desktop session: start and close apps, open websites, "
+               "lock the screen, show files",
+    "windows": "move and place windows, workspaces (Hyprland today)",
+    "keyboard": "type text and press keys in the focused window",
+    "screen": "take a screenshot of the screen",
+    "media": "play, pause and skip whatever music or video is playing",
+    "volume": "change and mute the volume",
+    "audio_outputs": "switch where sound plays (settings \"audio_outputs\")",
+    "notifications": "the notification daemon's list and modes (mako)",
+    "phone_link": "texts through the paired phone (KDE Connect)",
+    "planner": "calendar, school work, grades, reminders (settings \"planner\")",
+    "email": "the planner provider can read the inbox",
+    "web": "she fetches things from the internet herself",
+    "claude": "Claude Code on this PC",
+    "lights": "RGB lights (settings \"commands\": lights_on / lights_off)",
+    "theme": "desktop themes (settings \"commands\": theme_set)",
+    "minecraft": "Minecraft servers to ask (settings \"minecraft_servers\")",
+}
+
+
+def action(description, needs=(), confirm=False, sends_off_device=False, **params):
     """Register a function as something Delilah can do. A parameter whose
-    description starts with "optional" may be left out."""
+    description starts with "optional" may be left out.
+
+    needs: CAPABILITIES names it can't work without (() = always there).
+    confirm: True when she asks first (a draft, an event, a new name; the
+      yes/no itself is PENDING + answer_pending, this only records it).
+    sends_off_device: True when what was said (or the user's data) leaves
+      this device for a service other than the brain itself: a text, a web
+      query, Claude.
+    These three are keywords, so no action may have a parameter called
+    needs, confirm or sends_off_device. Plugins pass them the same way."""
+    needs = (needs,) if isinstance(needs, str) else tuple(needs)
+    unknown = [n for n in needs if n not in CAPABILITIES]
+    if unknown:                             # a typo would hide it for good
+        raise ValueError("unknown capability %s (have: %s)" % (
+            ", ".join(unknown), ", ".join(CAPABILITIES)))
+
     def wrap(fn):
         ACTIONS[fn.__name__] = {"fn": fn, "description": description,
-                                "params": params}
+                                "params": params, "needs": needs,
+                                "confirm": bool(confirm),
+                                "sends_off_device": bool(sends_off_device)}
         return fn
     return wrap
 
@@ -1220,7 +1263,8 @@ def ask_higher(question, image=None):
 @action("Ask the bigger, smarter model a hard question. Only when the user "
         "explicitly says to ask the big/smart/higher model or to think "
         "harder.", question="optional: the user's question, keeping every "
-                             "name and place exactly as they said it")
+                             "name and place exactly as they said it",
+        needs=("claude",), sends_off_device=True)
 def ask_higher_model(question=""):
     question = (question or "").strip()
     if not clean(question):                 # "think harder": the last thing
@@ -1313,7 +1357,8 @@ def grab_screen():
 
 
 @action("Look at the user's screen and answer a question about it.",
-        question="optional: what they want to know about it")
+        question="optional: what they want to know about it",
+        needs=("screen", "claude"), sends_off_device=True)
 def look(question=""):
     if offline():
         raise Offline(persona.small_talk("offline"))
@@ -1655,34 +1700,43 @@ AGENT_HIDDEN = {"chat", "brain", "switch_brain", "private_mode", "rename", "live
 BIG_BRAIN_ONLY = {"reminders"}
 
 
-def not_set_up():
-    """Actions this PC has nothing behind (no calendar provider, no
-    Minecraft server, not on Hyprland...): never offered to a model."""
-    off = set()
-    planner = {"add_event", "schedule", "homework", "grades", "reminders",
-               "week", "email_digest"}
+def device_caps():
+    """The CAPABILITIES this device has right now. Only the ones that were
+    ever checked are checked (a planner provider, Minecraft servers,
+    Hyprland, the lights and theme commands, audio outputs); the rest are
+    taken as there on a Linux desktop, as they always were, so no action
+    the brain was offered before is hidden now."""
+    have = set(CAPABILITIES)
     try:
         import providers
         got = providers.get()
         if got is None:
-            off |= planner
+            have -= {"planner", "email"}
         elif not hasattr(got, "email"):
-            off.add("email_digest")
+            have.discard("email")
     except Exception:
-        off |= planner
+        have -= {"planner", "email"}
     if not settings.section("minecraft_servers"):
-        off.add("minecraft_status")
+        have.discard("minecraft")
     if not on_hyprland():
-        off |= {"move_window", "swap_windows", "side_by_side", "go_to_place",
-                "workspace", "window"}
+        have.discard("windows")
     cmds = settings.section("commands")
     if not (cmds.get("lights_on") or cmds.get("lights_off")):
-        off.add("lights")
+        have.discard("lights")
     if not cmds.get("theme_set"):
-        off.add("theme")
+        have.discard("theme")
     if not AUDIO_KEYS:
-        off.add("audio_output")
-    return off
+        have.discard("audio_outputs")
+    return have
+
+
+def not_set_up():
+    """Actions this device has nothing behind (no calendar provider, no
+    Minecraft server, not on Hyprland...): never offered to a model. From
+    each action's needs (see CAPABILITIES)."""
+    have = device_caps()
+    return {name for name, a in ACTIONS.items()
+            if not set(a.get("needs") or ()) <= have}
 
 
 def agent_hidden():
@@ -2209,9 +2263,38 @@ def _keep_order():
 _keep_order()
 
 
+def actions_spec():
+    """The action registry as data, for docs/actions.json (the phone app and
+    the docs read it) and `delilah actions --json`. Only what describes an
+    action, never what this device has: the same settings give the same
+    file. (A parameter description may name settings, like audio_output's
+    outputs, so docs/actions.json is made with the default settings:
+    tests/test_actions_json.py --write.)"""
+    ruled = {name for _, name, _ in RULES}
+    out = []
+    for name, a in ACTIONS.items():
+        entry = {"name": name, "description": a["description"],
+                 "params": {k: {"description": v, "optional": v.startswith("optional")}
+                            for k, v in a["params"].items()},
+                 "needs": list(a.get("needs") or ()),
+                 "confirm": bool(a.get("confirm")),
+                 "sends_off_device": bool(a.get("sends_off_device")),
+                 "rule": name in ruled,
+                 # where a brain is never shown it: "agent" = the one-brain
+                 # loop (agent_tools), "picker" = the small model (ask_model)
+                 "hidden_from": [w for w, s in (("agent", AGENT_HIDDEN), ("picker", HIDDEN))
+                                 if name in s]}
+        if a["fn"].__module__.startswith("delilah_plugin_"):
+            entry["plugin"] = True
+        out.append(entry)
+    return {"version": 1, "capabilities": CAPABILITIES, "actions": out}
+
+
 # ---- plugins: your own actions (settings "plugins": ["~/my_actions.py", ...]) ----
 # A plugin is a Python file that registers actions with @action, exactly like
-# actions/*.py (from commands import action, Sorry, sh, fetch, clean ...), and
+# actions/*.py (from commands import action, Sorry, sh, fetch, clean ...),
+# with the same needs= / confirm= / sends_off_device= keywords (a plugin
+# that needs nothing special leaves them out and is always offered), and
 # may define:
 #   RULES   = [(regex, "action_name", lambda m: {args}), ...]   tried before hers
 #   WORKING = {"action_name": "Checking the snow"}               the HUD's words
