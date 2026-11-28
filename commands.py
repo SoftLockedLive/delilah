@@ -2207,3 +2207,31 @@ def _keep_order():
 
 
 _keep_order()
+
+
+# ---- plugins: your own actions (settings "plugins": ["~/my_actions.py", ...]) ----
+# A plugin is a Python file that registers actions with @action, exactly like
+# actions/*.py (from commands import action, Sorry, sh, fetch, clean ...), and
+# may define:
+#   RULES   = [(regex, "action_name", lambda m: {args}), ...]   tried before hers
+#   WORKING = {"action_name": "Checking the snow"}               the HUD's words
+# A plugin that fails to load is skipped (the reason is printed once); it
+# never stops her. Plugins run with her rights: only load files you trust.
+def _load_plugins():
+    import importlib.util
+    for i, path in enumerate(settings.load().get("plugins") or []):
+        path = os.path.expanduser(str(path))
+        try:
+            spec = importlib.util.spec_from_file_location("delilah_plugin_%d" % i, path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception as e:
+            print("plugin %s didn't load: %r" % (path, e), flush=True)
+            continue
+        rules = [r for r in getattr(mod, "RULES", []) if len(r) == 3 and r[1] in ACTIONS]
+        RULES[1:1] = rules                  # after the stop rule, before hers
+        WORKING_AS.update(getattr(mod, "WORKING", {}) or {})
+        print("plugin %s: %d rule%s" % (os.path.basename(path), len(rules), "" if len(rules) == 1 else "s"), flush=True)
+
+
+_load_plugins()

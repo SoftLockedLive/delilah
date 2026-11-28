@@ -38,6 +38,7 @@ DEFAULTS below.
      "minecraft_servers": [],    [{"name": "the server", "host": "...", "port": 25565}]
      "planner": {"provider": ""} calendar / school / email provider (providers/);
                                  "" = off
+     "plugins": []               your own action files (see the end of commands.py)
      "sounds": {"cue": PATH}     the "I'm listening" blip
      "web": {...}                her own HTTPS server, for the phone app and
                                  the settings page (webserver.py,
