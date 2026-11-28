@@ -24,6 +24,8 @@ are settings (settings.py, ~/.config/delilah/settings.json).
     delilah devices [forget ID]          the paired phones
     delilah web              the web server: addresses, fingerprint, running?
     delilah web serve        only the web server, without the microphone (testing)
+    delilah update [--check] [--yes]     pull the new version, test it, restart; rolls back
+                             if she doesn't come back healthy (ops.py)
 
 How it works:
   1. parec streams the mic as 10 ms frames. Two things can wake her:
@@ -41,13 +43,20 @@ How it works:
      commands. Neither path can run anything that isn't in commands.py.
 """
 
+import sys
+
+if __name__ == "__main__" and sys.argv[1:2] in (["update"],):
+    # The safety nets (ops.py) start before the heavy imports below, so
+    # `delilah update` still works when one of those modules is broken.
+    import ops
+    sys.exit(ops.cli(sys.argv[1:]))
+
 import collections
 import difflib
 import os
 import re
 import signal
 import subprocess
-import sys
 import threading
 import time
 
@@ -1226,6 +1235,10 @@ def check():
     line(ok, what, "it starts with the service (delilah run)", must=False)
     print("voice print: %s" % ("learned" if speaker.enrolled() is not None else
                                 'not yet: say "hey %s, learn my voice"' % settings.name()))
+    print("safety nets (ops.py):")
+    import ops
+    for ok, what in ops.check_lines():
+        line(ok, what, must=False)
     return 1 if bad else 0
 
 

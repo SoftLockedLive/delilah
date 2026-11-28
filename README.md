@@ -109,6 +109,28 @@ which needs a udev rule or the `input` group, e.g.
 `/etc/udev/rules.d/60-uinput.rules` and your user in `input`. Skip it if you
 don't want that action.
 
+## Updating
+
+```sh
+delilah update --check        # is there a new version? (git fetch + the list)
+delilah update                # shows what's new, asks, then does it
+```
+
+For a git install (the `git clone` above). It refuses while files she
+tracks have local changes (it lists them), and never runs as root. Then:
+`git pull --ff-only`; `uv pip install -r` into `.venv` when a
+`requirements*.txt` changed (the GPU one only if it was installed); the
+fast unit tests (`tests/test_*.py`); installed units from `systemd/` that
+changed are rendered again; and a restart of the services that run
+(`delilah`, the HUD; echo cancel only when its unit changed). She then has
+90 seconds to come back healthy: the service active, her web server
+answering on its port, and no `Traceback` in her new log lines.
+
+If the tests fail she stays on the old commit and nothing is restarted. If
+she doesn't come back healthy she is rolled back to the old commit (and its
+packages), restarted again, and the new version's last log lines are
+printed. `--yes` skips the question (for scripts).
+
 ## First run
 
 ```sh
@@ -445,6 +467,7 @@ delilah speed [N]            the last N requests timed (goal: under 1.5 s)
 delilah record-tests         say 22 everyday phrases + 10 wake-word clips once (she pauses meanwhile)
 delilah replay               run them through her ears and rules: what changed
 delilah replay --tune-wake   try wake-word settings on your own voice, suggest the best
+delilah update [--check] [--yes]   pull the new version, test it, restart; rolls back if she breaks
 ```
 
 `chat.py` is the same assistant by keyboard (JSON lines on stdin/stdout);
@@ -482,6 +505,7 @@ voice.py          Kokoro text-to-speech and playback
 wake.py           the keyword spotter; speaker.py the voice print
 persona.py        her personalities and stock lines; settings.py every setting
 proactive.py      heads-ups; modes.py the modes
+ops.py            keeping her running: update
 memory.py, history.py, skills.py, texts.py, claudecode.py, timing.py
 hud.py, face.py   the HUD
 webserver.py      HTTPS for the settings page and the phone app; web/ the page;
