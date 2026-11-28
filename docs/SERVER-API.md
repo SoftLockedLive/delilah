@@ -196,3 +196,22 @@ PATH}`, GTK `@define-color` lines) when one is set, else #080b0f / #00ffff /
     delilah web               addresses, fingerprint, running or not
     delilah web serve         only the server, with ears + voice, no microphone (testing)
     delilah check             includes the web server's state
+
+## The phone's own brain and profile (added 28 Nov 2026)
+
+    GET /api/profile          (Bearer, or this PC)
+    -> {"name": "Delilah", "personality": "warm", "style": "<her character brief>",
+        "user": "<USER.md text>", "notes": ["...", ...]}
+
+What a paired phone may copy for its own brain, read-only. History is not
+shared: each device keeps its own.
+
+    POST /api/brain-key       (Bearer only: the app itself)
+    -> 200 {"url": "https://api.openai.com/v1", "model": "gpt-5.4-mini", "key": "..."}
+    -> 403 {"error": "Your PC doesn't share its brain key (settings web.share_brain_key)."}
+    -> 429 {"error": "..."}  (same limit as pairing)
+
+Only when settings "web": {"share_brain_key": true}. Only an https
+OpenAI-compatible brain with a key (the default brain, else the first such
+brain); never a local one. Logged as "brain key sent to <phone>", never the
+key. `GET /api/hello` also says "personality" and "share_brain_key".

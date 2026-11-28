@@ -591,6 +591,50 @@ def colours():
 
 # ---- is a 127.0.0.1 connection this same user's? ----
 
+def conf_web():
+    return settings.load().get("web") or {}
+
+
+def profile():
+    """Name, personality (its brief), USER.md and notes, for a paired phone."""
+    import persona
+    data = settings.load()
+    preset = persona.PERSONALITIES.get(data.get("personality"), persona.PERSONALITIES["warm"])
+    try:
+        user = open(settings.path("USER.md"), encoding="utf-8").read()[:6000]
+    except OSError:
+        user = ""
+    try:
+        notes = [n.get("text", "") for n in json.load(open(settings.path("notes.json"), encoding="utf-8"))][-60:]
+    except (OSError, ValueError, AttributeError):
+        notes = []
+    return {"name": settings.name(), "personality": data.get("personality", "warm"),
+            "style": preset["brief"].format(name=settings.name()), "user": user, "notes": notes}
+
+
+def brain_key():
+    """The default brain's address, model and key for the phone's own brain,
+    only when settings "web": {"share_brain_key": true}. A string = why not.
+    Only https, OpenAI-compatible brains with a key; never a local one."""
+    if not conf_web().get("share_brain_key"):
+        return "Your PC doesn't share its brain key (settings web.share_brain_key)."
+    import llm
+    try:
+        b = llm.role_brain("default")
+    except Exception:
+        b = settings.brain()
+    if b.get("kind") != "openai":
+        for name, conf in (settings.load().get("brains") or {}).items():
+            if conf.get("kind") == "openai":
+                b = {"name": name, **conf}
+                break
+    key = settings.key(b) if b.get("kind") == "openai" else ""
+    url = str(b.get("url") or "")
+    if not key or not url.startswith("https://"):
+        return "There's no cloud brain with a key to share."
+    return {"url": url.rstrip("/"), "model": b.get("model", ""), "key": key}
+
+
 def same_user(peer_port, server_port):
     """Look the connection up in /proc/net/tcp: the client end
     (127.0.0.1:peer_port -> 127.0.0.1:server_port) must be owned by our uid,
@@ -779,7 +823,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/hello":
             b = settings.brain()
             return self.send(200, {"name": settings.name(), "version": VERSION,
-                                   "brain": b["name"], "private": bool(settings.load().get("private"))})
+                                   "brain": b["name"], "private": bool(settings.load().get("private")),
+                                   "personality": settings.load().get("personality", "warm"),
+                                   "share_brain_key": bool(conf_web().get("share_brain_key"))})
+        if path == "/api/profile":
+            # What a paired phone may copy, read-only (architecture decision 5):
+            # her name and personality, the user's profile (USER.md) and notes.
+            # History stays on each device.
+            return self.send(200, profile())
         if path == "/api/state":
             import webapi
             st = webapi.state()
@@ -824,6 +875,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/talk":
             return self.talk()
+        if path == "/api/brain-key":
+            if self.via != "bearer":                # the app itself, with its token
+                return self.send(403, {"error": "Only the app can do that."})
+            if not self.server.app.rate.ok("k:" + self.device["id"], RATE_PAIR):
+                return self.send(429, {"error": "Slow down a little: too many requests this minute."})
+            got = brain_key()
+            if isinstance(got, str):
+                return self.send(403, {"error": got})
+            log("brain key sent to %s" % self.device.get("name", self.device["id"]))
+            return self.send(200, got)
         if path in ("/api/forget", "/api/login-link"):
             if self.via != "bearer":                # the app itself, with its token
                 return self.send(403, {"error": "Only the app can do that."})
