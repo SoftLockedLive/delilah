@@ -641,6 +641,17 @@ def stop_now():
         threading.Thread(target=s.cancel, daemon=True).start()
 
 
+def service_running():
+    """Is `delilah.py run` alive with the pid in the pid file?"""
+    try:
+        pid = int(open(PIDFILE).read())
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            argv = f.read().split(b"\0")
+    except (OSError, ValueError):
+        return False
+    return any(a.endswith(b"delilah.py") for a in argv) and b"run" in argv
+
+
 def signal_service(sig):
     """`delilah listen` / `delilah stop`: signal the running service. The pid
     file outlives a stopped or crashed service, and its number may belong to
@@ -1259,6 +1270,12 @@ def serve_web_only():
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if mode == "run" and service_running():
+        # a second copy would fight the service for the mic, the pid file and
+        # the web port: plain `delilah` in a terminal prints the help instead
+        print(__doc__.split("How it works")[0].rstrip())
+        print("\n%s is already running (systemctl --user status delilah)." % settings.name())
+        sys.exit(0 if len(sys.argv) == 1 else 1)
     if mode == "run":
         run()
     elif mode == "speed":
