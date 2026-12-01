@@ -34,8 +34,11 @@ def load(name=None):
     global _engine
     if _engine is None:
         from kokoro_onnx import Kokoro
-        _engine = Kokoro(os.path.join(HERE, "kokoro", "kokoro-v1.0.onnx"),
-                         os.path.join(HERE, "kokoro", "voices-v1.0.bin"))
+        # The int8 build (scripts/fetch-models.sh --small) when it's there:
+        # ~250 MB less RAM and a bit faster on the CPU; else the full one.
+        small = os.path.join(HERE, "kokoro", "kokoro-v1.0.int8.onnx")
+        model = small if os.path.exists(small) else os.path.join(HERE, "kokoro", "kokoro-v1.0.onnx")
+        _engine = Kokoro(model, os.path.join(HERE, "kokoro", "voices-v1.0.bin"))
     return _engine
 
 

@@ -4,6 +4,8 @@
 #
 #   scripts/fetch-models.sh          all three (about 400 MB)
 #   scripts/fetch-models.sh --check  only check what is already there
+#   scripts/fetch-models.sh --small  also the int8 Kokoro (voice.py prefers it:
+#                                    ~250 MB less RAM, slightly faster)
 #
 #   kokoro/   Kokoro v1.0 text-to-speech (her voice)        github.com/thewh1teagle/kokoro-onnx
 #   kws/      sherpa-onnx keyword spotter, zipformer
@@ -34,6 +36,10 @@ fail() { printf '  FAIL %s\n' "$1" >&2; exit 1; }
 check_sum() {   # file sha
   [[ -f $1 ]] && [[ $(sha256sum "$1" | cut -d' ' -f1) == "$2" ]]
 }
+
+if [[ ${1:-} == --small ]]; then
+  FILES+=("kokoro/kokoro-v1.0.int8.onnx 6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb $KOKORO/kokoro-v1.0.int8.onnx")
+fi
 
 if [[ ${1:-} == --check ]]; then
   bad=0
