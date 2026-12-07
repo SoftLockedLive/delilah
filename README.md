@@ -340,6 +340,17 @@ calendar tomorrow", "what's due", "how are my grades", "what does my week
 look like", "check my email", a heads-up 10 minutes before timed events, the
 morning rundown, and "you've been playing two hours and X is due at 11:59".
 
+**"What matters today?"** (or "brief me", "anything important") is a
+triage of all of it in a few sentences: the three things that need you
+soonest (an event in the next two hours, a test today, work due today, a
+test tomorrow, a reminder, at most two emails the provider's digest marks
+`Personal:`, `School:` or `Security:`, missing work), then who you've left on
+read (with KDE Connect: phone texts whose newest message is theirs, one to
+72 hours old, from your contacts; only names, never what they wrote). Code
+picks and orders it, no model, so nothing is made up. Names and subjects
+are said, not shown. Slow jobs (this one with email, "check my email") say
+how long they usually take, from their last runs on this PC.
+
 ## Texting
 
 With KDE Connect paired and the phone sharing Contacts and SMS: "text Sam
@@ -374,6 +385,15 @@ turns one off; `"heads_up"` in settings has all of it.
 - Gaming turns on by itself while Steam/Proton, Heroic, Prism Launcher or
   Sober runs (add your own process regexes under `"games"`).
 - Leaving a mode she says what you missed; "what did I miss" any time.
+- **Welcome back**: when you return to the PC after 10 minutes or more
+  (the screens come on, you unlock it), or sooner if something waited for
+  you, she says what happened while you were gone ("While you were away:
+  one Claude reply and two messages. Want to hear them?") and the next
+  thing coming up. The first return of a morning gets the day's triage
+  (below). While you're away, heads-ups wait for this instead of talking to
+  an empty room. Never in gaming or quiet mode; short in focus mode. "Wake
+  up" / "I'm back" asks for it; "stop welcoming me back" (or `"welcome":
+  false` in `"heads_up"`) turns it off.
 
 ## Private texts
 

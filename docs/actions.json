@@ -565,7 +565,7 @@
    "description": "Turn your own heads-ups on or off.",
    "params": {
     "what": {
-     "description": "'calendar', 'downloads', 'claude' or 'notifications'",
+     "description": "'calendar', 'downloads', 'claude', 'notifications' or 'welcome' (the welcome back when the user returns to the PC)",
      "optional": false
     },
     "state": {
@@ -1075,6 +1075,31 @@
    "sends_off_device": false,
    "rule": true,
    "hidden_from": []
+  },
+  {
+   "name": "what_matters",
+   "description": "Say the few things that matter most today: events coming up soon, tests, work due today, reminders, important emails, who the user has left on read. For 'what matters today', 'what's important', 'brief me', 'triage my day'.",
+   "params": {},
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "picker"
+   ]
+  },
+  {
+   "name": "welcome_back",
+   "description": "(rules only) The user is back at the PC ('wake up', 'I'm back', 'I'm home'): welcome them and say what happened while they were away and what's next.",
+   "params": {},
+   "needs": [],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": [
+    "agent",
+    "picker"
+   ]
   }
  ]
 }

@@ -261,6 +261,7 @@ function renderHeads() {
   }[auto ? "gaming" : H.mode] + (H.mode === "normal" && !auto ? "" : " Say “what did I miss” after.");
   $("#hauto").checked = H.auto_gaming;
   $("#hnudge").checked = H.nudges !== false;
+  $("#hwelcome").checked = H.welcome !== false;
   seg("#hclaude", H.claude); seg("#hclauderead", H.claude_read); seg("#hnotes", H.notifications);
   $("#hclauderead").hidden = $("#hwaiting").closest("label").hidden = H.claude === "off";
   $("#hwaiting").checked = H.claude_waiting;
@@ -460,6 +461,7 @@ for (const [id, key] of [["#hclaude", "claude"], ["#hclauderead", "claude_read"]
 document.querySelectorAll("#hmode button").forEach(b => (b.onclick = () => act({ action: "heads_up", mode: b.dataset.v }, b)));
 $("#hauto").onchange = e => act({ action: "heads_up", auto_gaming: e.target.checked });
 $("#hnudge").onchange = e => act({ action: "heads_up", nudges: e.target.checked });
+$("#hwelcome").onchange = e => act({ action: "heads_up", welcome: e.target.checked });
 $("#hwaiting").onchange = e => act({ action: "heads_up", claude_waiting: e.target.checked });
 $("#hcal").onchange = e => act({ action: "heads_up", calendar: e.target.checked });
 $("#hdown").onchange = e => act({ action: "heads_up", downloads: e.target.checked });

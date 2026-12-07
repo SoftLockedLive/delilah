@@ -7,6 +7,11 @@
              with a short gist; "Claude needs your OK" on a permission prompt
   notify     reads desktop notifications out loud: from the apps you pick
              (messages, by default), from every app, or none
+  welcome    "Welcome back" when you return after a while (the screens come
+             on again, the PC is unlocked): what happened while you were
+             gone and what's next; the first return of a morning gets the
+             day's triage (actions/briefing.py). While you're away the
+             other heads-ups wait for it instead of talking to an empty room.
 
 The settings are "heads_up" in ~/.config/delilah/settings.json (settings.py
 lists them), changed in settings.json or by voice ("stop telling me about
@@ -39,7 +44,7 @@ RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 EVENTS = os.path.join(RUN, "delilah-claude-events.jsonl")
 APPS_SEEN = config.path("notify-apps.json")
 DEFAULTS = {"calendar": True, "downloads": True, "claude": True,
-            "notifications": True}          # what heads_up() can switch
+            "notifications": True, "welcome": True}   # what heads_up() can switch
 DOWNLOADS = os.path.expanduser("~/Downloads")
 PARTIAL = (".part", ".crdownload", ".tmp", ".download", ".partial", ".!qb")
 HEADS_UP = 10                   # minutes before a calendar event
@@ -75,6 +80,16 @@ def awake():
     return any(m.get("dpmsStatus", True) for m in screens)
 
 
+def locked():
+    """The screen locker is up (hyprlock, swaylock)."""
+    return bool(commands.sh("pgrep", "-x", "hyprlock|swaylock").strip())
+
+
+def present():
+    """The user is at the PC: a screen is on and it isn't locked."""
+    return awake() and not locked()
+
+
 def say(line, stay=False, show=None, blip=False):
     """Say a heads-up. False if nobody could hear it (screens off).
     blip: the usual notification blip first, so it isn't missed."""
@@ -98,8 +113,10 @@ def deliver(kind, line, show=None, blip=False, stay=False, ask=None):
     (no blip, no listening after), asked about first, or kept for later.
     ask: what to say instead when the mode asks first ("Message from Sam")."""
     how = modes.policy(kind)
-    if how == "keep":
-        print("proactive (kept, %s mode): %s" % (modes.current(), line), flush=True)
+    if how == "keep" or (settings()["welcome"] and not present()):
+        # (away from the PC: kept for the welcome back, not said to an empty room)
+        print("proactive (kept, %s): %s" % (
+            "%s mode" % modes.current() if how == "keep" else "away", line), flush=True)
         modes.keep(kind, line, show)
         return True
     if how == "ask" and ask:
@@ -147,6 +164,89 @@ def mode_changed(old, new):
     elif new == "focus":
         say("Focus mode. I'll keep messages for later.")
     # quiet: says nothing, that's the point
+
+
+# --- welcome back -------------------------------------------------------------
+
+AWAY_MIN = 10 * 60              # gone this long gets a welcome (or less, if something waited)
+MORNING = (4, 12)               # the first return in these hours after...
+MORNING_AWAY = 3 * 3600         # ...this long away gets the day's triage
+
+
+class Presence:
+    """Notices you leave (screens off, or locked) and come back."""
+
+    def __init__(self):
+        self.away_since = None
+        self.back = 0
+        self.morning_on = None              # the day the morning triage was said
+        self.on_read = (None, set())        # (day, names said): each name once a day
+
+    def poll(self, here):
+        """Seconds you were away, once, when you have just come back."""
+        if not here:
+            if self.away_since is None:
+                self.away_since = time.time()
+            self.back = 0
+            return None
+        if self.away_since is None:
+            return None
+        self.back += 1
+        if self.back < 2:                   # a moment to settle (the unlock, a screen waking)
+            return None
+        gone, self.away_since = time.time() - self.away_since, None
+        return gone
+
+    def welcome(self, gone, now=None):
+        """Say the welcome back (in its own thread: the phone and email
+        take a few seconds)."""
+        now = now or datetime.datetime.now()
+        how = modes.policy("welcome")
+        held = [k for k in modes.kept() if k["at"] >= time.time() - gone - 5]
+        if how == "keep" or (gone < AWAY_MIN and not held):
+            return False
+        morning = (MORNING[0] <= now.hour < MORNING[1] and gone >= MORNING_AWAY
+                   and self.morning_on != now.date())
+        if morning:
+            self.morning_on = now.date()
+        threading.Thread(target=self._welcome, args=(gone, held, morning, how), daemon=True).start()
+        return True
+
+    def _welcome(self, gone, held, morning, how):
+        try:
+            items, on_read = commands.gather(held=held)
+        except Exception as e:
+            print("welcome: %r" % e, flush=True)
+            items, on_read = [], []
+        today = datetime.date.today()
+        told = self.on_read[1] if self.on_read[0] == today else set()
+        on_read = [n for n in on_read if n not in told]
+        if commands.FOLLOW_UP.is_set() or time.monotonic() - commands._convo_at < 45:
+            return                          # you're already talking with her
+        said, offer = commands.welcome_line(held, items, on_read, away=gone,
+                                            morning=morning, short=how == "short")
+        if not said or not present():
+            return
+        commands.VOICE.private_show = "Welcome back"   # names are said, not shown
+        if not say(said, show="Welcome back"):
+            commands.VOICE.private_show = None
+            return
+        self.on_read = (today, told | set(on_read))
+        if offer:
+            commands.PENDING.clear()
+            commands.PENDING.update(kind="digest", text="", at=time.monotonic())
+            commands.stay()
+        if morning:                         # the email check is slower: said after
+            lines = commands.mail_lines()
+            mail = [s for r, s in commands.candidates(datetime.datetime.now(), mail=lines)
+                    if 5 <= r < 6]
+            if mail and modes.policy("welcome") != "keep" and present():
+                end = time.monotonic() + 90         # not over an answer to her question
+                while (voice.speaking() or commands.FOLLOW_UP.is_set()) and time.monotonic() < end:
+                    time.sleep(0.5)
+                commands.VOICE.private_show = "Your email"
+                if not say(modes.sentence("In your email: %s" % "; and ".join(mail)), show="Your email"):
+                    commands.VOICE.private_show = None
 
 
 # --- calendar ---------------------------------------------------------------
@@ -531,6 +631,7 @@ def run():
     told, downloads = set(), Downloads()
     shown_since = None
     claude, notes = Claude(), Notifications()
+    presence = Presence()
     tick = 0
     while True:
         time.sleep(2)
@@ -555,6 +656,10 @@ def run():
                 changed = modes.poll()
                 if changed:
                     mode_changed(*changed)
+            if tick % 2 == 0:
+                gone = presence.poll(present())
+                if gone and on["welcome"]:
+                    presence.welcome(gone)
             claude.tell(on)
             for line, intro in notes.lines(on):
                 deliver("message", line, ask=intro)

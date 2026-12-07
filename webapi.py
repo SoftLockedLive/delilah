@@ -341,7 +341,7 @@ def act(req):
                 raise Bad("bad mode")
             modes.choose(req["mode"])
             return {"msg": "%s mode." % req["mode"].capitalize()}
-        for k in ("calendar", "downloads", "claude_waiting", "auto_gaming", "nudges"):
+        for k in ("calendar", "downloads", "claude_waiting", "auto_gaming", "nudges", "welcome"):
             if k in req:
                 changes[k] = bool(req[k])
         for k, allowed in settings.CHOICES.items():

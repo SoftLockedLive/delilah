@@ -1087,6 +1087,94 @@
    "say": "what am I looking at",
    "action": "look",
    "args": {}
+  },
+  {
+   "say": "what matters today",
+   "action": "what_matters",
+   "args": {}
+  },
+  {
+   "say": "what's important",
+   "action": "what_matters",
+   "args": {}
+  },
+  {
+   "say": "what actually matters right now",
+   "action": "what_matters",
+   "args": {}
+  },
+  {
+   "say": "brief me",
+   "action": "what_matters",
+   "args": {}
+  },
+  {
+   "say": "anything important today",
+   "action": "what_matters",
+   "args": {}
+  },
+  {
+   "say": "what needs my attention",
+   "action": "what_matters",
+   "args": {}
+  },
+  {
+   "say": "what should I know today",
+   "action": "what_matters",
+   "args": {}
+  },
+  {
+   "say": "wake up",
+   "action": "welcome_back",
+   "args": {}
+  },
+  {
+   "say": "I'm back",
+   "action": "welcome_back",
+   "args": {}
+  },
+  {
+   "say": "honey I'm home",
+   "action": "welcome_back",
+   "args": {}
+  },
+  {
+   "say": "stop welcoming me back",
+   "action": "heads_up",
+   "args": {
+    "what": "welcome",
+    "state": "off"
+   }
+  },
+  {
+   "say": "start greeting me when I come back",
+   "action": "heads_up",
+   "args": {
+    "what": "welcome",
+    "state": "on"
+   }
+  },
+  {
+   "say": "what should I work on",
+   "action": "homework",
+   "args": {}
+  },
+  {
+   "say": "give me my briefing",
+   "action": "good_morning",
+   "args": {}
+  },
+  {
+   "say": "catch me up",
+   "action": "missed",
+   "args": {}
+  },
+  {
+   "say": "I'm so bored",
+   "action": "chat",
+   "args": {
+    "kind": "talk"
+   }
   }
  ]
 }

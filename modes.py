@@ -34,14 +34,21 @@ SPOKEN = {"normal": "normal", "gaming": "gaming", "focus": "focus", "quiet": "qu
 #   keep = into the digest, said nothing
 POLICY = {
     "normal": {"calendar": "say", "download": "say", "claude": "say",
-               "waiting": "say", "message": "ask", "nudge": "say"},     # texts: only after your yes
+               "waiting": "say", "message": "ask", "nudge": "say",     # texts: only after your yes
+               "welcome": "say"},
     "gaming": {"calendar": "short", "download": "keep", "claude": "keep",
-               "waiting": "short", "message": "ask", "nudge": "short"},
+               "waiting": "short", "message": "ask", "nudge": "short",
+               "welcome": "keep"},
     "focus":  {"calendar": "say", "download": "keep", "claude": "say",
-               "waiting": "say", "message": "keep", "nudge": "say"},
+               "waiting": "say", "message": "keep", "nudge": "say",
+               "welcome": "short"},
     "quiet":  {"calendar": "keep", "download": "keep", "claude": "keep",
-               "waiting": "keep", "message": "keep", "nudge": "keep"},
+               "waiting": "keep", "message": "keep", "nudge": "keep",
+               "welcome": "keep"},
 }
+# ("welcome" = the "welcome back" when you return to the PC, proactive.py:
+# "keep" there means it is simply not said; what it would have named stays
+# in the digest anyway)
 KEEP_FOR = 3 * 3600
 # "normal" picked (by voice, or from another process such as a settings
 # page) while a game runs: poll() in the service sees this file and stays normal

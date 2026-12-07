@@ -13,6 +13,7 @@ import threading
 import time
 
 import commands
+import jobs
 import llm
 import persona
 import providers
@@ -379,7 +380,8 @@ def _spoken_mail(lines):
 
 def _check_mail(days):
     try:
-        said = _spoken_mail(list(provider("email").email(days)))
+        with jobs.timed("email"):           # how long it takes, for the next "checking"
+            said = _spoken_mail(list(provider("email").email(days)))
     except Sorry as e:
         said = str(e) + "."
     except Exception as e:
@@ -404,5 +406,6 @@ def email_digest(days="1"):
     if not _busy.acquire(blocking=False):
         raise Sorry("I'm already checking your email")
     current().spawn(_check_mail, days)       # its answer goes where the question came from
-    line = "Checking your email. Give me a minute."
+    line = "Checking your email." + (jobs.heads_up("email", quick=" One moment.")
+                                     or " Give me a minute.")
     return persona.NAME, line, line

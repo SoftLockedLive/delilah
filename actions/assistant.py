@@ -25,16 +25,23 @@ from actions.planner import _brief, schedule
 
 
 @action("Turn your own heads-ups on or off.",
-        what="'calendar', 'downloads', 'claude' or 'notifications'",
+        what="'calendar', 'downloads', 'claude', 'notifications' or 'welcome' "
+             "(the welcome back when the user returns to the PC)",
         state="'on' or 'off'")
 def heads_up(what, state):
     import proactive
     what = {"download": "downloads", "events": "calendar", "event": "calendar",
             "claude code": "claude", "notification": "notifications",
-            "messages": "notifications", "texts": "notifications"}.get(clean(what), clean(what))
+            "messages": "notifications", "texts": "notifications",
+            "welcome back": "welcome", "welcoming": "welcome", "greeting": "welcome",
+            "greetings": "welcome"}.get(clean(what), clean(what))
     if what not in proactive.DEFAULTS:
         raise Sorry("I can tell you about downloads, your calendar, Claude, or notifications")
     proactive.switch(what, clean(state) == "on")
+    if what == "welcome":
+        line = ("Okay, I'll welcome you back." if clean(state) == "on"
+                else "Okay, no more welcome backs.")
+        return persona.NAME, line, line
     line = ("Okay, I'll tell you about %s." if clean(state) == "on"
             else "Okay, I'll keep quiet about %s.") % what
     return persona.NAME, line, line

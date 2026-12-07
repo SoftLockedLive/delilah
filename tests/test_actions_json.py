@@ -40,11 +40,12 @@ class ActionsJson(unittest.TestCase):
 
     def test_confirm_marks_the_actions_that_ask_first(self):
         # An action that leaves a yes/no waiting (current().pending) asks first. The
-        # one exception: set_mode's "you missed X, want to hear it?" is an
+        # exceptions: set_mode's "you missed X, want to hear it?" is an
         # offer made after the mode changed, not a question before it.
         asks = {name for name, a in commands.ACTIONS.items()
                 if "pending.update(" in inspect.getsource(a["fn"]).lower()}
         asks.discard("set_mode")
+        asks.discard("welcome_back")        # same: "while you were away: X, want to hear it?"
         marked = {name for name, a in commands.ACTIONS.items() if a["confirm"]}
         self.assertEqual(asks, marked)
 

@@ -428,7 +428,8 @@ _HI = r"(?:high|higher|big|bigger|smart|smarter|strong|stronger|claude)"
 _LO = r"(?:normal|local|small|smaller|regular|low|lower|fast|faster|usual|default)"
 HIDDEN = {"chat", "brain", "switch_brain", "private_mode", "rename", "live_mode",
           "use_skill", "save_skill", "recall", "about_me", "open_page", "my_voice", "text_person", "look", "heads_up", "side_by_side", "type_text",
-          "press_key", "minecraft_status", "add_event", "note_add", "note_list", "note_forget", "reminders"}               # actions the model is not offered
+          "press_key", "minecraft_status", "add_event", "note_add", "note_list", "note_forget", "reminders",
+          "what_matters", "welcome_back"}               # actions the model is not offered
 
 
 # --- matching text to actions -----------------------------------------------
@@ -523,6 +524,22 @@ RULES = [
     (r"^(?:what did i miss|what have i missed|did i miss anything|anything i missed|"
      r"catch me up|what did you hold(?: back)?)$",
      "missed", lambda m: {}),
+    # the day's triage (actions/briefing.py)
+    (r"^(?:so )?(?:what|whats) (?:actually |really )?(?:matters|important|is important)"
+     r"(?: (?:to me |for me )?(?:today|right(?: now)?|now|this morning|tonight))?$"
+     r"|^what (?:needs|wants) (?:my attention|me)(?: today| right(?: now)?)?$"
+     r"|^(?:brief me|triage(?: my day)?|give me the (?:highlights|important stuff)|"
+     r"whats the important stuff(?: today)?)$"
+     r"|^(?:is there )?anything (?:important|i need to know(?: about)?)(?: today| right(?: now)?)?$"
+     r"|^what (?:do|should) i (?:need to )?(?:know|care about)(?: today| right(?: now)?)?$",
+     "what_matters", lambda m: {}),
+    # back at the PC ("Hey Delilah, wake up"): the welcome back, by voice
+    (r"^(?:wake up|wakey wakey|rise and shine|(?:honey )?im (?:back|home)(?: now)?|"
+     r"(?:ok(?:ay)? )?im back at (?:my |the )?(?:pc|computer|desk))$",
+     "welcome_back", lambda m: {}),
+    (r"^(?:(stop|dont|no more)|start|keep) (?:welcoming|greeting) me(?: back)?"
+     r"(?: when i (?:come|get) back)?$",
+     "heads_up", lambda m: {"what": "welcome", "state": "off" if m[1] else "on"}),
 
     (r"^(?:turn |switch |put )?(?:on |off )?(?:the )?(?:live|realtime|real time|open ?ai|chat ?gpt|"
      r"new voice|voice to voice)(?: voice)?(?: mode)? (on|off)$"
@@ -1640,6 +1657,7 @@ WORKING_AS = {
     "find_file": "Searching your files", "minecraft_status": "Checking the server",
     "good_morning": "Getting your rundown", "web_search": "Opening that",
     "open_app": "Opening it", "pc_status": "Checking the PC", "send_text": "Sending it",
+    "welcome_back": "Catching you up",
 }
 WORKING_DELAY = 0.8             # quick things show nothing
 
@@ -1705,12 +1723,12 @@ def perform(calls, retry=None):
 # word for word, and sent only by answer_text().)
 
 AGENT_HIDDEN = {"chat", "brain", "switch_brain", "private_mode", "rename", "live_mode", "my_voice", "heads_up", "look", "hush",
-                "open_page"}   # (rules catch "open your settings"; offering it cost the 9B 2 of 28)
+                "open_page", "welcome_back"}   # (rules catch "open your settings"; offering it cost the 9B 2 of 28)
 # (live_mode stays visible: "switch back to your normal voice" mid-session)
 # Offered only to a bigger brain: given to a local 9B, "reminders" made it
 # drop "skip this song" 3 times out of 3. The rules and note_list's
 # fallback still reach the planner's reminders on the local brain.
-BIG_BRAIN_ONLY = {"reminders"}
+BIG_BRAIN_ONLY = {"reminders", "what_matters"}
 
 
 def device_caps():
@@ -1784,7 +1802,7 @@ AGENT_SAYS = {                  # how a tool is described to the one brain
                   "youtube, maps, amazon...). Only when they want to see or "
                   "watch something; to just answer a question use "
                   "ask_higher_model instead."}
-AGENT_VERBATIM = {"ask_higher_model", "good_morning", "read_claude", "missed"}   # said as returned
+AGENT_VERBATIM = {"ask_higher_model", "good_morning", "read_claude", "missed", "what_matters"}   # said as returned
 
 
 def spoken_clean(text):
@@ -2360,6 +2378,8 @@ from actions.assistant import (heads_up, show_texts, MODE_WORDS, set_mode, misse
                                brain_named, brain_line, switch_brain, open_page,
                                live_mode, private_mode, NAME_OK, rename, apply_rename,
                                use_skill, save_skill, recall, about_me, hush)
+from actions.briefing import (candidates, spoken as brief_spoken, left_on_read, unanswered,
+                              mail_lines, gather, what_matters, welcome_line, welcome_back)
 
 # The order the actions are offered to the models (tool lists, prompts) is
 # the order they were written in, before the split. Kept exactly: a new

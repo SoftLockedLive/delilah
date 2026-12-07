@@ -79,7 +79,11 @@ DEFAULTS below.
                                  shows them, any case)
      "mode": "normal",           normal / gaming / focus / quiet (modes.py)
      "auto_gaming": true,        gaming mode by itself while a game runs
-     "nudges": true}             "you've been playing 2 hours and X is due tonight"
+     "nudges": true,             "you've been playing 2 hours and X is due tonight"
+     "welcome": true}            "welcome back" when you return to the PC: what
+                                 happened while you were gone, what's next (the
+                                 first return of a morning: the day's triage);
+                                 while you're away heads-ups wait for it
 
 A brain is one entry:
     {"kind": "ollama",   "url": "http://127.0.0.1:11434", "model": "...", "ctx": 4096, "agent": false}
@@ -153,7 +157,7 @@ HEADS_UP = {"calendar": True, "downloads": True, "claude": "every",
             "claude_read": "notice", "claude_waiting": True,
             "notifications": "some",
             "notify_apps": ["KDE Connect", "discord", "vesktop"],
-            "mode": "normal", "auto_gaming": True, "nudges": True}
+            "mode": "normal", "auto_gaming": True, "nudges": True, "welcome": True}
 CHOICES = {"mode": ("normal", "gaming", "focus", "quiet"),
            "claude": ("every", "long", "off"), "claude_read": ("notice", "summary"),
            "notifications": ("some", "all", "off")}
