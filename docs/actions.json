@@ -468,8 +468,13 @@
   },
   {
    "name": "homework",
-   "description": "Say what school work is due soon, missing or past due. Use for homework, assignments, 'what's due', 'what should I work on'.",
-   "params": {},
+   "description": "Say what school work is due soon, missing or past due, and tests coming up. Use for homework, assignments, tests, 'what's due', 'what should I work on', 'what math homework am I missing'.",
+   "params": {
+    "subject": {
+     "description": "optional: one class or subject, e.g. math, english, physics",
+     "optional": true
+    }
+   },
    "needs": [
     "planner"
    ],
@@ -1047,6 +1052,52 @@
    ]
   },
   {
+   "name": "play_music",
+   "description": "Play one of the user's saved Spotify playlists by its name ('play my walk-in playlist', 'put on lock-in'), or music of a kind ('some gym music'). With nothing named it just resumes the music.",
+   "params": {
+    "what": {
+     "description": "the playlist's name or the kind of music; empty to resume",
+     "optional": false
+    }
+   },
+   "needs": [
+    "media"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "save_playlist",
+   "description": "Remember a Spotify playlist by a name, from the link the user just copied ('save that playlist as walk-in').",
+   "params": {
+    "name": {
+     "description": "the name to call it by, e.g. walk-in",
+     "optional": false
+    }
+   },
+   "needs": [
+    "media"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "school_refresh",
+   "description": "Re-check school work right now (the user just turned something in and wants the list updated). The result comes as a notification.",
+   "params": {},
+   "needs": [
+    "planner"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
    "name": "week",
    "description": "Say what the user's next seven days look like: calendar events and school work due, day by day. For 'what does my week look like', 'what's coming up this week'.",
    "params": {},
@@ -1070,6 +1121,27 @@
    "needs": [
     "planner",
     "email"
+   ],
+   "confirm": false,
+   "sends_off_device": false,
+   "rule": true,
+   "hidden_from": []
+  },
+  {
+   "name": "dump_add",
+   "description": "Put something on the user's Dump page (their ADHD brain-dump list at dump.softlockedlive.com: classes, tech, tidy, life, today's to-do). Use for \"dump X\" or \"add X to my dump\".",
+   "params": {
+    "text": {
+     "description": "what to write down, in the user's words",
+     "optional": false
+    },
+    "today": {
+     "description": "optional: \"yes\" to put it on today's to-do",
+     "optional": true
+    }
+   },
+   "needs": [
+    "planner"
    ],
    "confirm": false,
    "sends_off_device": false,

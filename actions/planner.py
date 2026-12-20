@@ -8,6 +8,8 @@ it at its end and re-exports every name.
 
 import datetime
 import json
+import os
+import subprocess
 import re
 import threading
 import time
@@ -46,6 +48,10 @@ class _Brief:
         week = today + datetime.timedelta(days=7)
         lines, soon, late = [], 0, 0
         for day, item in school:
+            if item.startswith("TEST") and today <= day <= week:
+                soon += 1
+                lines.append("TEST %s: %s" % (_when(day, today), item.split(": ", 1)[-1]))
+                continue
             if item.startswith(("MISSING", "PAST DUE")):
                 late += 1
                 lines.append(item)
@@ -60,7 +66,12 @@ class _Brief:
 
     @staticmethod
     def school_order(line):
-        return 0 if line.startswith(("MISSING", "PAST DUE")) else 1
+        return 0 if line.startswith("TEST") else 1 if line.startswith(("MISSING", "PAST DUE")) else 2
+
+
+def _when(day, today):
+    n = (day - today).days
+    return "today" if n == 0 else "tomorrow" if n == 1 else day.strftime("%A")
 
 
 def _brief():
@@ -129,6 +140,9 @@ def spoken_when(day, at):
 def add_event(what, when=""):
     provider("add_event")
     said = " ".join(x for x in (what, when) if x and x.strip())
+    if not said:      # just "add to my calendar"
+        raise Sorry("Add what? Say it in one go, like: add dentist to my "
+                    "calendar Friday at 3")
     try:
         try:
             title, day, at = parse_event(said)
@@ -195,32 +209,129 @@ def schedule(day="today"):
     return "Calendar", line, re.sub(r" - ", ", ", line)
 
 
-@action("Say what school work is due soon, missing or past due. Use for "
-        "homework, assignments, 'what's due', 'what should I work on'.",
+# "math homework" -> the classes whose names hold one of these words
+SUBJECTS = {
+    "math": ("math", "calc", "algebra", "geometry", "trig", "stat"),
+    "maths": ("math", "calc", "algebra", "geometry", "trig", "stat"),
+    "science": ("science", "physics", "chem", "bio", "anatomy", "earth sci"),
+    "english": ("english", "eng ", "eng1", "lit", "composition", "writing"),
+    "history": ("hist", "gov", "civics", "econ", "geograph", "social"),
+    "social studies": ("hist", "gov", "civics", "econ", "geograph"),
+    "government": ("gov", "civics"),
+    "spanish": ("spanish",), "french": ("french",), "german": ("german",),
+}
+
+
+def class_name(cls):
+    """Everyday name for a class: settings "school": {"class_names":
+    {"College Brief Calculus A": "Calculus"}}, else the name without a
+    trailing section letter ("Am Gov A" -> "Am Gov")."""
+    names = (commands.settings.section("school") or {}).get("class_names") or {}
+    return names.get(cls) or re.sub(r"\s+[A-D]$", "", cls or "") or "Other"
+
+
+def school_items(today):
+    """[(class, kind, name, day, clock)] with kind test/missing/late/due."""
+    _, school = _brief().calendar_facts(today)
+    out = []
+    for day, item in school:
+        m = re.match(r"(TEST|MISSING|PAST DUE|Due)(?: (\d+:\d+ [AP]M))?: (.*?)(?: \(([^()]*)\))?$", item)
+        if m:
+            kind = {"TEST": "test", "MISSING": "missing", "PAST DUE": "late", "Due": "due"}[m[1]]
+            out.append((m[4] or "", kind, m[3].strip(), day, m[2]))
+    return out
+
+
+def subject_filter(subject):
+    """'math' -> a test on a class name; None = all classes."""
+    words = clean(subject or "")
+    words = re.sub(r"\b(my|the|class|homework|work|assignments?)\b", "", words).strip()
+    if not words:
+        return None
+    keys = SUBJECTS.get(words) or SUBJECTS.get(words.rstrip("s")) or (words,)
+    return lambda cls: any(k in (cls + " " + class_name(cls)).lower() for k in keys)
+
+
+@action("Say what school work is due soon, missing or past due, and tests "
+        "coming up. Use for homework, assignments, tests, 'what's due', 'what "
+        "should I work on', 'what math homework am I missing'.",
+        subject="optional: one class or subject, e.g. math, english, physics",
         needs=("planner",))
-def homework():
-    brief = _brief()
+def homework(subject=""):
     today = datetime.date.today()
     try:
-        _, school = brief.calendar_facts(today)
-        lines, soon, late = brief.school_facts(school, today)
+        items = school_items(today)
+    except Sorry:
+        raise
     except Exception:
         raise Sorry("I can't read your school work right now")
-    if not lines:
-        line = "Nothing is due and nothing is missing."
+    week = today + datetime.timedelta(days=7)
+    items = [i for i in items if i[1] in ("missing", "late")
+             or (i[1] in ("due", "test") and today <= i[3] <= week)]
+    only = subject_filter(subject)
+    if only:
+        items = [i for i in items if only(i[0])]
+    if not items:
+        line = ("Nothing due or missing in %s." % clean(subject)) if only else \
+            "Nothing is due this week and nothing is missing."
         return "School", line, line
-    lines = sorted(lines, key=brief.school_order)
-    head = []
-    if late:
-        head.append("%d missing or past due" % late)
-    head.append("%d due this week" % soon if soon else "nothing due this week")
-    say = "You have %s. " % " and ".join(head)
-    say += " ".join(re.sub(r"\s*\(\d+ days away\)", "", l).replace(
-        "MISSING:", "Missing:").replace("PAST DUE:", "Past due:") + "."
-        for l in lines[:4])
-    if len(lines) > 4:
-        say += " And %d more." % (len(lines) - 4)
-    return "School work", "\n".join(lines[:8]), say
+
+    by = {}
+    for i in items:
+        by.setdefault(class_name(i[0]), []).append(i)
+
+    def urgency(k):
+        its = by[k]
+        return min((0 if i[1] == "test" and (i[3] - today).days <= 1 else
+                    1 if i[1] in ("missing", "late") else 2) for i in its)
+
+    shown, spoken = [], []
+    for k in sorted(by, key=urgency):
+        its = by[k]
+        tests = [i for i in its if i[1] == "test"]
+        late = [i for i in its if i[1] in ("missing", "late")]
+        due = sorted((i for i in its if i[1] == "due"), key=lambda i: i[3])
+        shown.append(k)
+        shown += ["  Test %s: %s" % (_when(i[3], today), i[2]) for i in tests]
+        shown += ["  %s: %s" % ("Missing" if i[1] == "missing" else "Past due", i[2]) for i in late]
+        shown += ["  Due %s%s: %s" % (_when(i[3], today), " " + i[4].replace(":00", "") if i[4] else "", i[2])
+                  for i in due]
+        bits = ["a test %s, %s" % (_when(i[3], today), i[2]) for i in tests]
+        if only:                              # one class: name the work
+            if late:
+                bits.append("missing: " + ", ".join(i[2] for i in late[:5])
+                            + (" and %d more" % (len(late) - 5) if len(late) > 5 else ""))
+            bits += ["%s due %s" % (i[2], _when(i[3], today)) for i in due[:3]]
+        else:                                 # every class: count, name only a lone item
+            if len(late) == 1:
+                bits.append("%s is missing" % late[0][2])
+            elif late:
+                bits.append("%d missing" % len(late))
+            if len(due) == 1:
+                bits.append("%s due %s" % (due[0][2], _when(due[0][3], today)))
+            elif due:
+                bits.append("%d due this week, the first %s" % (len(due), _when(due[0][3], today)))
+        spoken.append("%s: %s." % (k, "; ".join(bits)))
+    say = " ".join(spoken)
+    if not only and len(by) > 1 and any(len([i for i in v if i[1] in ("missing", "late")]) > 1
+                                        for v in by.values()):
+        say += " Ask about one class to hear the names."
+    return "School work", "\n".join(shown), say
+
+
+@action("Re-check school work right now (the user just turned something in "
+        "and wants the list updated). The result comes as a notification.",
+        needs=("planner",))
+def school_refresh():
+    p = provider()
+    if not hasattr(p, "refresh"):
+        raise Sorry("I can only see school work when it syncs by itself")
+    try:
+        p.refresh()
+    except Exception:
+        raise Sorry("I couldn't start the school check")
+    line = "Checking your school work. You'll get a notification in about a minute."
+    return "School", line, "Checking. I'll let you know in about a minute."
 
 
 @action("Say the user's current class grades.",
@@ -409,3 +520,32 @@ def email_digest(days="1"):
     line = "Checking your email." + (jobs.heads_up("email", quick=" One moment.")
                                      or " Give me a minute.")
     return persona.NAME, line, line
+
+
+DUMP_CLI = os.path.expanduser("~/.local/bin/dump")
+
+
+@action("Put something on the user's Dump page (their ADHD brain-dump list "
+        "at dump.softlockedlive.com: classes, tech, tidy, life, today's to-do). "
+        "Use for \"dump X\" or \"add X to my dump\".",
+        needs=("planner",),
+        text="what to write down, in the user's words",
+        today="optional: \"yes\" to put it on today's to-do")
+def dump_add(text, today=""):
+    text = (text or "").strip().rstrip(".")
+    if not text:
+        raise Sorry("What should I dump?")
+    if not os.path.exists(DUMP_CLI):
+        raise Sorry("Dump isn't set up on this PC")
+    cmd = [DUMP_CLI, "add", "--src", "voice", "--json"]
+    if str(today).lower() in ("yes", "true", "1"):
+        cmd.append("--today")
+    try:
+        out = subprocess.run(cmd + ["--", text], capture_output=True, text=True, timeout=30)
+        got = json.loads(out.stdout or "{}")
+    except Exception:
+        raise Sorry("I couldn't reach your Dump list")
+    if not got.get("ok"):
+        raise Sorry("I couldn't add that to Dump")
+    where = got.get("area") or "Unsorted"
+    return "Dump", "%s → %s" % (got.get("text", text), where), "Got it, in %s." % where

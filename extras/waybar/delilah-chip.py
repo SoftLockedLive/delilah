@@ -6,8 +6,12 @@ custom/delilah (this script, no argument): who's listening and what she says.
                      (+ today's OpenAI spend when it's the live brain)
    󰍬 Delilah         cyan: she is listening
    󰐹 Delilah         magenta: a live OpenAI session is open (costs money)
-   󰍬 Delilah: Cloudy tomorrow, 51 for…   while she talks: what she is
-                     saying, as it is said (a ticker)
+   󰪟 Delilah         while she thinks or works: the mic icon becomes a
+                     little pie that fills round and round (what she is
+                     doing is in the tooltip). While she talks: the icon +
+                     name with the "talking" class; her words are only in
+                     the tooltip. Nothing on the bar grows with her words,
+                     so the bar never changes width while she works or talks.
    󰍭                 dim ("off"): delilah.service isn't running (stopped)
    󰍭                 red ("error failed"): it crashed and systemd gave up on it
    any of the above  + red ("error"): the last daily check failed
@@ -51,9 +55,9 @@ MIC, MIC_OFF, LIVE_ICON, STOP = "\U000f036c", "\U000f036d", "\U000f0439", "\U000
 #                                microphone  mic-off      record-rec    stop
 MODE_ICON = {"gaming": "\U000f0297", "focus": "\U000f05dd", "quiet": "\U000f009b"}
 #             gamepad-variant      bullseye             bell-off   (modes.py)
-WORK = ["\U000f051f", "\U000f06ad"]   # timer-sand / timer-sand-empty: flips while working
+SPIN = ["\U000f0a9e", "\U000f0a9f", "\U000f0aa0", "\U000f0aa1",    # md-circle-slice-1..8: a pie that
+        "\U000f0aa2", "\U000f0aa3", "\U000f0aa4", "\U000f0aa5"]    # fills while she works (same width)
 STALE = 15 * 60                  # a "listening" older than this: idle
-TICKER = 34                      # characters of what's being said on the bar
 
 
 def read(path, default):
@@ -137,15 +141,11 @@ def chip(alive):
 
     work = st.get("working", "")
     if work and time.time() - st.get("working_at", 0) < 120:
-        dots = "." * (1 + int(time.time() * 2.5) % 3)
-        text = "%s %s: %s%s" % (WORK[int(time.time()) % 2], who,
-                                html.escape(work.lower() if work != "Thinking" else "thinking"),
-                                dots.ljust(3, "\u2002"))
+        # the icon becomes a filling pie; no words on the bar, so it never changes width
+        text = "%s %s" % (SPIN[int(time.time() * 4) % len(SPIN)], who)
         cls += " working"
     elif talking(st) and state != "idle":
-        said = " ".join(st["said"].split())
-        tail = said if len(said) <= TICKER else "…" + said[-TICKER:].lstrip()
-        text = "%s %s: %s" % (icon, who, html.escape(tail))
+        text = "%s %s" % (icon, who)     # her words are in the tooltip, not on the bar
         cls += " talking"
     elif state in ("live", "listening"):
         text = "%s %s" % (icon, who)
@@ -163,6 +163,8 @@ def chip(alive):
     lines = []
     lines.append({"live": "%s: live OpenAI session open (this costs money)" % html.escape(who),
                   "listening": "%s is listening" % who}.get(state, "Nobody's listening"))
+    if work and time.time() - st.get("working_at", 0) < 120:
+        lines.append("<b>%s</b>…" % html.escape(work if work != "Thinking" else "Thinking"))
     if st.get("heard") or st.get("said"):
         lines.append("")
         if st.get("heard"):

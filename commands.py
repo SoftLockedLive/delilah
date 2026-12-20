@@ -500,6 +500,14 @@ def ended(text):
     return None
 
 
+def subject_in(text):
+    """'what math homework am I missing' -> 'math'; '' when no class is named."""
+    m = re.search(r"\b(?:my |in |for )?(math|maths|calc(?:ulus)?|algebra|science|physics|chem(?:istry)?|"
+                  r"bio(?:logy)?|english|history|gov(?:ernment)?|spanish|french|german|"
+                  r"social studies)\b", clean(text))
+    return m[1] if m else ""
+
+
 RULES = [
     (END_STOP, "hush", lambda m: {}),
     (r"^(?:what does|whats|what is|how does) (?:my|the) week(?: ahead)? (?:look|looking)(?: like)?$"
@@ -629,9 +637,13 @@ RULES = [
      lambda m: {"text": m[1]}),
     (r"^(?:press|hit) (enter|return|tab|escape|space|backspace)$", "press_key",
      lambda m: {"key": m[1]}),
-    (r"^(?:put|add|schedule|create|make|set) (?!a timer)(.+ (?:to|on|in|into) "
+    # "add to my calendar that I have ..." names the calendar FIRST; without
+    # this it fell through to the "my calendar" read-out rule (2026-12-02)
+    (r"^(?:put|add|schedule|create|make|set)(?: (?:something|an? event|an? "
+     r"appointment))? (?:to|on|in|into) (?:my |the )?calendar(?:,? (?:that|for))?"
+     r"(?: (.+))?$|^(?:put|add|schedule|create|make|set) (?!a timer)(.+ (?:to|on|in|into) "
      r"(?:my |the )?calendar.*|(?:an? |a new )?(?:event|appointment|reminder on "
-     r"my calendar) .+)$", "add_event", lambda m: {"what": m[1]}),
+     r"my calendar) .+)$", "add_event", lambda m: {"what": m[1] or m[2] or ""}),
     (r"^(?:is|are|whos|who is) (?:anyone|anybody|someone|the|my)?.*\b(?:on|in|up|"
      r"running|online|playing)\b.*\bminecraft\b.*$"
      r"|^(?:minecraft|mc)(?: server)? status$"
@@ -712,6 +724,14 @@ RULES = [
      "media", lambda m: {"do": "pause"}),
     (r"^(?:play|resume|unpause)(?: the| my)?(?: music| song| video| it)?$",
      "media", lambda m: {"do": "play"}),
+    (r"^(?:(?:can|could|would) you )?(?:save|remember|keep) (?:that|this|the)(?: spotify)? playlist (?:as|for|called) (.+)$",
+     "save_playlist", lambda m: {"name": m[1]}),
+    (r"^(?:(?:can|could|would) you )?(?:play|put on|start)(?: me)? (?:my |the )?(.+?) playlist$",
+     "play_music", lambda m: {"what": m[1]}),
+    (r"^(?:(?:can|could|would) you )?(?:play|put on)(?: me)? some music(?: too)?$",
+     "play_music", lambda m: {"what": ""}),
+    (r"^(?:(?:can|could|would) you )?(?:play|put on)(?: me)? (?:some )?(.+?) (?:music|songs)(?: too)?$",
+     "play_music", lambda m: {"what": m[1]}),
     (r"^(?:next|skip)(?: this| the)?(?: song| track| one)?$",
      "media", lambda m: {"do": "next"}),
     (r"^(?:previous|last|go back(?: a| one)?)(?: song| track)?$",
@@ -726,11 +746,23 @@ RULES = [
     (r"\btimer (?:for )?" + NUM + r" (second|minute|hour)s?\b"
      r"|\b" + NUM + r" (second|minute|hour)s? timer\b",
      "timer", lambda m: {"amount": m[1] or m[3], "unit": m[2] or m[4]}),
+    (r"\bi (?:just )?(?:turned|handed) in\b|\bi (?:just )?submitted\b"
+     r"|\b(?:update|refresh|recheck|re-check|resync|sync) (?:my )?(?:homework|assignments?|school ?work|school)\b"
+     r"|\bcheck (?:my )?(?:homework|assignments?|school ?work|school) again\b",
+     "school_refresh", lambda m: {}),
+    # Dump (dump.softlockedlive.com): "dump clean the car", "add milk to my dump"
+    (r"^(?:brain )?dump[:,]? (?:that )?(.+)$",
+     "dump_add", lambda m: {"text": m[1]}),
+    (r"^(?:add|put) (.+?) (?:to|on|in|into) (?:my |the )?(?:adhd |brain )?dump(?: list| page)?$",
+     "dump_add", lambda m: {"text": m[1]}),
+    (r"^(?:add|put) (?:to|on|in|into) (?:my |the )?(?:adhd |brain )?dump(?: list| page)?[:,]? (?:that )?(.+)$",
+     "dump_add", lambda m: {"text": m[1]}),
     (r"\bmy grades?\b|\bgrades? in\b|\bhow are my classes\b", "grades",
      lambda m: {}),
     (r"\bhomework\b|\bassignments?\b|\b(?:whats|what is|anything) due\b"
-     r"|\bmissing work\b|\bwhat should i work on\b|\bschool ?work\b",
-     "homework", lambda m: {}),
+     r"|\bmissing work\b|\bwhat should i work on\b|\bschool ?work\b"
+     r"|\b(?:any|my|upcoming) (?:tests?|quiz(?:zes)?|exams?)\b|\b(?:tests?|quiz(?:zes)?|exams?) (?:coming up|this week|tomorrow)\b",
+     "homework", lambda m: {"subject": subject_in(m.string)}),
     (r"\bmy (?:calendar|schedule|day)\b|\b(?:whats|what is|anything|what do i"
      r" have)(?: going)? (?:on|happening|planned)(?: for)? (?:today|tonight"
      r"|tomorrow|this (?:morning|afternoon|evening)|(?:on )?\w+day)\b"
@@ -1521,6 +1553,17 @@ def answer_pending(text):
         return str(e)
 
 
+def no_repeat(said):
+    """The cloud model now and then writes its whole answer twice in a row
+    ("I'll keep it off the PC. Here's... I'll keep it off the PC. Here's...")."""
+    half = len(said) // 2
+    for cut in range(max(1, half - 2), min(len(said), half + 3)):
+        a, b = said[:cut].strip(), said[cut:].strip()
+        if a and a == b:
+            return a
+    return said
+
+
 def talk(text):
     """Conversation, in character: the model with her personality, the
     conversation so far, and no tools (asking one small model to pick
@@ -1553,7 +1596,7 @@ def talk(text):
         out = llm.chat(body, 60)
         said = re.sub(r"<think>.*?(?:</think>|$)", "",
                       out["message"].get("content") or "", flags=re.S)
-        return re.sub(r"\s+", " ", said).strip()
+        return no_repeat(re.sub(r"\s+", " ", said).strip())
     said, aloud, thinking = "", current().voice_stream(), None
     for piece in llm.stream(body, 60):
         said += piece
@@ -1651,12 +1694,13 @@ def converse(text):
 WORKING_AS = {
     "ask_higher_model": "Looking that up", "look": "Looking at your screen",
     "look_at_screen": "Looking at your screen", "text_person": "Writing the text",
-    "homework": "Checking your school stuff", "grades": "Checking your grades",
+    "homework": "Checking your school stuff", "school_refresh": "Checking PowerSchool and Teams", "dump_add": "Adding it to Dump", "grades": "Checking your grades",
     "weather": "Checking the weather", "schedule": "Checking your calendar",
 
     "find_file": "Searching your files", "minecraft_status": "Checking the server",
     "good_morning": "Getting your rundown", "web_search": "Opening that",
     "open_app": "Opening it", "pc_status": "Checking the PC", "send_text": "Sending it",
+    "play_music": "Starting Spotify",
     "welcome_back": "Catching you up",
 }
 WORKING_DELAY = 0.8             # quick things show nothing
@@ -1728,7 +1772,7 @@ AGENT_HIDDEN = {"chat", "brain", "switch_brain", "private_mode", "rename", "live
 # Offered only to a bigger brain: given to a local 9B, "reminders" made it
 # drop "skip this song" 3 times out of 3. The rules and note_list's
 # fallback still reach the planner's reminders on the local brain.
-BIG_BRAIN_ONLY = {"reminders", "what_matters"}
+BIG_BRAIN_ONLY = {"reminders", "school_refresh", "what_matters"}   # rules catch "I turned in ..."
 
 
 def device_caps():
@@ -2179,11 +2223,13 @@ def _handle(text, dry=False, follow=False):
         "%s(%s)" % (n, ", ".join("%s=%s" % kv for kv in a.items()))
         for n, a in calls)))
     if len(said) == 1 and isinstance(said[0], tuple):
+        print("   she said: %r" % said[0][2], flush=True)
         notify(said[0][0], said[0][1], say=said[0][2])   # title, body, spoken
     elif said:
         titles = [x[0] if isinstance(x, tuple) else x for x in said]
         spoken = [x[2] if isinstance(x, tuple) else persona.say(x)
                   for x in said]
+        print("   she said: %r" % ". ".join(t.rstrip(".") for t in spoken), flush=True)
         notify(" · ".join(titles), quote,
                say=". ".join(t.rstrip(".") for t in spoken) + ".")
     last = said[-1] if said else ""

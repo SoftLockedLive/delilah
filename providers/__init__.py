@@ -30,6 +30,10 @@ you don't have; the matching action then says it can't.
         Write an event ("add dentist to my calendar on Friday at 3"); at is
         a datetime.time or None for all day. She asks before calling it.
 
+    refresh()
+        Re-read the school sources now ("I turned in my homework"); return
+        at once and tell the user the result yourself (a notification).
+
     email(days) -> list[str]
         An inbox digest, already short: first line "3 new emails", then one
         line per message that matters ("From X: subject"), "Also: ..." for

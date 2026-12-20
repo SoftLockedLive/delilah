@@ -552,12 +552,16 @@
   {
    "say": "what's due tonight",
    "action": "homework",
-   "args": {}
+   "args": {
+    "subject": ""
+   }
   },
   {
    "say": "what homework do I have",
    "action": "homework",
-   "args": {}
+   "args": {
+    "subject": ""
+   }
   },
   {
    "say": "my grades",
@@ -610,6 +614,20 @@
    "action": "add_event",
    "args": {
     "what": "dentist to my calendar on friday at 3"
+   }
+  },
+  {
+   "say": "add to my calendar that i have a chiropractic appointment at 12",
+   "action": "add_event",
+   "args": {
+    "what": "i have a chiropractic appointment at 12"
+   }
+  },
+  {
+   "say": "add to my calendar",
+   "action": "add_event",
+   "args": {
+    "what": ""
    }
   },
   {
@@ -1089,6 +1107,73 @@
    "args": {}
   },
   {
+   "say": "what math homework am I missing",
+   "action": "homework",
+   "args": {
+    "subject": "math"
+   }
+  },
+  {
+   "say": "do I have any tests",
+   "action": "homework",
+   "args": {
+    "subject": ""
+   }
+  },
+  {
+   "say": "play my walk-in playlist",
+   "action": "play_music",
+   "args": {
+    "what": "walk in"
+   }
+  },
+  {
+   "say": "play some gym music",
+   "action": "play_music",
+   "args": {
+    "what": "gym"
+   }
+  },
+  {
+   "say": "could you play me some music too",
+   "action": "play_music",
+   "args": {
+    "what": ""
+   }
+  },
+  {
+   "say": "save that playlist as lock in",
+   "action": "save_playlist",
+   "args": {
+    "name": "lock in"
+   }
+  },
+  {
+   "say": "I turned in my homework",
+   "action": "school_refresh",
+   "args": {}
+  },
+  {
+   "say": "I just turned in my essay",
+   "action": "school_refresh",
+   "args": {}
+  },
+  {
+   "say": "update my assignments",
+   "action": "school_refresh",
+   "args": {}
+  },
+  {
+   "say": "check my assignments again",
+   "action": "school_refresh",
+   "args": {}
+  },
+  {
+   "say": "refresh school work",
+   "action": "school_refresh",
+   "args": {}
+  },
+  {
    "say": "what matters today",
    "action": "what_matters",
    "args": {}
@@ -1174,6 +1259,34 @@
    "action": "chat",
    "args": {
     "kind": "talk"
+   }
+  },
+  {
+   "say": "dump clean the car",
+   "action": "dump_add",
+   "args": {
+    "text": "clean the car"
+   }
+  },
+  {
+   "say": "add update jellyfin to my dump",
+   "action": "dump_add",
+   "args": {
+    "text": "update jellyfin"
+   }
+  },
+  {
+   "say": "put call grandma on my dump list",
+   "action": "dump_add",
+   "args": {
+    "text": "call grandma"
+   }
+  },
+  {
+   "say": "add to my dump that I need to fix the waybar",
+   "action": "dump_add",
+   "args": {
+    "text": "i need to fix the waybar"
    }
   }
  ]

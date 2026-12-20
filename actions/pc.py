@@ -188,12 +188,26 @@ def send_window(address, ws):
        "movetoworkspace %d" % ws)
 
 
+BROWSERS = r"(firefox|brave|chrome|chromium|browser)"
+BROWSER_IN = re.compile(r"\s+(?:in|on|with|using)\s+(?:the\s+)?" + BROWSERS + r"$")
+BROWSER_CMDS = {"firefox": ("firefox",), "brave": ("brave", "brave-browser"),
+                "chrome": ("google-chrome-stable", "google-chrome", "chromium"),
+                "chromium": ("chromium",)}
+
+
 @action("Open (launch) an application or a well-known website.",
         app="the app or site name, e.g. steam, discord, firefox, youtube",
         where="optional: where to put it, e.g. 'right monitor', "
               "'left monitor', 'other monitor', 'workspace 3'",
         needs=("desktop",))
 def open_app(app, where=None):
+    # "chatgpt in firefox": the browser to use, not a place or part of the name
+    browser = None
+    m = BROWSER_IN.search(clean(app))
+    if m:
+        app, browser = clean(app)[:m.start()], m[1]
+    if where and re.fullmatch(r"(?:in |on |with |using )?(?:the )?" + BROWSERS, clean(where)):
+        browser, where = re.search(BROWSERS, clean(where))[0], None
     ws = place_workspace(where)
     onto = " on " + place_words(where) if ws else ""
     # Claude Code isn't an app with an icon: it's `claude` in a terminal
@@ -213,6 +227,15 @@ def open_app(app, where=None):
         launch(term, *extra, claude)
         return "Opening Claude Code" + onto
     site = re.sub(r"^(the|my) | (website|site|page)$|\.com$", "", clean(app))
+    site = next((k for k in SITES if k.replace(" ", "") == site.replace(" ", "")), site)
+    if browser and browser != "browser" and site in SITES:
+        exe = next((shutil.which(c) for c in BROWSER_CMDS.get(browser, (browser,)) if shutil.which(c)), None)
+        if exe:
+            if ws:
+                go_to(ws)
+                settle(ws)
+            launch(exe, SITES[site])
+            return "Opening %s in %s%s" % (site, browser.capitalize(), onto)
     try:
         name, desktop_id = find_app(app)
     except Sorry:
